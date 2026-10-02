@@ -318,40 +318,40 @@ def _output(image: Image.Image, filename: str = "group-pulse-panel.png") -> Byte
 def _readable_balance_board(subtitle, entries, current_user_id, animated):
     """Size text for Telegram's scaled chat preview, not only the source PNG."""
     visible = entries[:10]
-    height = 284 + max(1, len(visible)) * 68
+    height = 254 + max(1, len(visible)) * 60
     image, draw = _canvas(height)
-    draw.text((88, 68), "LEADERBOARD", fill=TEXT, font=_font(48, bold=True))
-    draw.text((88, 132), _trim(draw, subtitle, _font(24), 740), fill=SECONDARY, font=_font(24))
-    draw.line((88, 178, WIDTH - 88, 178), fill=LINE, width=2)
-    positions = [(WIDTH - 172, 80, 76)]
-    draw.text((92, 194), "#", fill=SECONDARY, font=_font(22, bold=True))
-    draw.text((160, 194), "MEMBER", fill=SECONDARY, font=_font(22, bold=True))
-    draw.text((828, 194), "BALANCE", fill=SECONDARY, font=_font(22, bold=True))
-    y = 236
+    draw.text((88, 68), "LEADERBOARD", fill=TEXT, font=_font(42, bold=True))
+    draw.text((88, 122), _trim(draw, subtitle, _font(22), 740), fill=SECONDARY, font=_font(22))
+    draw.line((88, 160, WIDTH - 88, 160), fill=LINE, width=2)
+    positions = [(WIDTH - 164, 76, 66)]
+    draw.text((92, 177), "#", fill=SECONDARY, font=_font(20, bold=True))
+    draw.text((160, 177), "MEMBER", fill=SECONDARY, font=_font(20, bold=True))
+    draw.text((828, 177), "BALANCE", fill=SECONDARY, font=_font(20, bold=True))
+    y = 216
     if not visible:
         draw.text((92, y + 8), "No balances recorded yet.", fill=TEXT, font=_font(32))
     for rank, entry in enumerate(visible, start=1):
         metal = METALS.get(rank)
         selected = entry.get("user_id") == current_user_id
         if metal:
-            _paste_metal_texture(image, (70, y, WIDTH - 70, y + 58), rank, radius=12)
+            _paste_metal_texture(image, (70, y, WIDTH - 70, y + 50), rank, radius=10)
             ink = metal['ink']
         else:
-            draw.rounded_rectangle((70, y, WIDTH - 70, y + 58), radius=12, fill=CARD_ALT if selected else CARD, outline=ACCENT if selected else FRAME, width=1)
+            draw.rounded_rectangle((70, y, WIDTH - 70, y + 50), radius=10, fill=CARD_ALT if selected else CARD, outline=ACCENT if selected else FRAME, width=1)
             ink = TEXT
-        draw.text((92, y + 9), str(rank), fill=ink, font=_font(34, bold=True))
+        draw.text((92, y + 8), str(rank), fill=ink, font=_font(29, bold=True))
         value = f"{entry['points']:,}"
-        value_font = _font(40, bold=True)
+        value_font = _font(34, bold=True)
         # Long balances must not collide with a member's name or supporter star.
         while _text_width(draw, value, value_font) > 245 and value_font.size > 24:
             value_font = _font(value_font.size - 2, bold=True)
         value_x = 934 - _text_width(draw, value, value_font)
-        name_font = _font(40, bold=True)
+        name_font = _font(34, bold=True)
         name = _trim(draw, _ranking_label(entry), name_font, min(585, value_x - 180))
         draw.text((160, y + 8), name, fill=ink, font=name_font)
         draw.text((value_x, y + 8), value, fill=ink, font=value_font)
-        positions.append((948, y + 8, 42))
-        y += 68
+        positions.append((950, y + 7, 36))
+        y += 60
     if animated:
         return _animated_coin_board(image, positions)
     for x, top, size in positions:
