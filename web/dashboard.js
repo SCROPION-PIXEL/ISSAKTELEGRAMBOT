@@ -29,6 +29,8 @@ function decorateNavigation(){
 
 function decorateProfile(){
  const data=state.data,profile=$('#profile');profile.querySelectorAll('[data-home-extra]').forEach(n=>n.remove());
+ for(const view of ['activity','referrals','top','cashout']){const tab=document.querySelector(`#nav button[data-view="${view}"]`);if(tab)tab.hidden=data.plan==='hobby';}if(data.plan==='hobby'){document.querySelector('#nav button[data-view="profile"]').click();const note=el('p','Hobby includes the basic dashboard and moderation. Open Plans to unlock community rewards and rankings.');note.dataset.homeExtra='true';profile.append(note);}
+ const plansLink=el('a','Plans & upgrades ↗');plansLink.href='/plans';plansLink.dataset.homeExtra='true';plansLink.style.cssText='display:block;margin:16px 0;color:#d6c4fa;font-size:13px';profile.append(plansLink);
  if(!$('#identity img')){const fallback=el('div',data.profile.name.slice(0,1).toUpperCase());fallback.className='avatar-fallback';$('#identity').prepend(fallback);}
  const value=el('p','$'+(data.me.points/250).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2})+' cashout value');value.id='balance-value';value.dataset.homeExtra='true';profile.append(value);
  const actions=el('div','');actions.className='home-actions';actions.dataset.homeExtra='true';for(const [label,view]of [['View activity','activity'],['Invite friends','referrals']]){const button=el('button',label);button.type='button';button.onclick=()=>document.querySelector(`#nav button[data-view="${view}"]`).click();actions.append(button);}profile.append(actions);
@@ -75,14 +77,13 @@ async function loadStaff(){
  section.append(el('h2','Group referral audit'),el('p','Each entry shows who invited whom. Totals are since joining; confirmation uses the consecutive three-day requirement.'));
  let previous=null;
  for(const invite of data.referrals){if(previous!==invite.referrer_id){section.append(el('h3',(invite.referrer_name||'Member')+' · ID '+invite.referrer_id));previous=invite.referrer_id;}const card=el('article','');card.append(el('b','Invited: '+(invite.invited_username?'@'+invite.invited_username:invite.invited_name||'Member')+' · ID '+invite.referee_id),el('p',invite.qualified_at?'Confirmed · referral reward recorded':'Pending requirements'),el('small',`${invite.claims} claims · ${invite.messages} accepted messages since joining`));section.append(card);}if(!data.referrals.length)section.append(el('p','No referral records yet.'));
- if(data.role==='developer'){
+ if(data.role==='developer'||(data.role==='owner'&&['pro','trial'].includes(state.data.plan))){
   const sequenceModule=await import('/assets/referral_sequences.mjs?v=1');
   section.append(sequenceModule.renderReferralSequences(data.referrals));
-  const configuration=await api('/api/developer');
   section.append(el('h2','Possible Multiple Accounts'),el('p','Evidence for review only. These signals do not prove that accounts belong to one person. No automatic bans or balance changes are applied.'));
   const reviewList=el('div','');section.append(reviewList);
   const refresh=el('button','Refresh account checks');refresh.type='button';section.append(refresh);
-  async function refreshReviews(){refresh.disabled=true;try{const review=await api('/api/developer/account-review');reviewList.replaceChildren();for(const item of review.cases){const card=el('article','');card.append(el('h3',item.status+' · '+item.strength));for(const account of item.accounts)card.append(el('b',(account.username?'@'+account.username:account.display_name)+' · ID '+account.user_id),el('br',''));for(const evidence of item.evidence){card.append(el('p',evidence.description));if(evidence.address)card.append(el('code',evidence.address));}reviewList.append(card);}if(!review.cases.length)reviewList.append(el('p','No matching evidence found in recorded cashouts and claims. This does not guarantee that every member has only one account.'));}catch(error){reviewList.replaceChildren(el('p',error.message));}finally{refresh.disabled=false;}}
+  async function refreshReviews(){refresh.disabled=true;try{const review=await api(data.role==='developer'?'/api/developer/account-review':'/api/staff/account-review');reviewList.replaceChildren();for(const item of review.cases){const card=el('article','');card.append(el('h3',item.status+' · '+item.strength));for(const account of item.accounts)card.append(el('b',(account.username?'@'+account.username:account.display_name)+' · ID '+account.user_id),el('br',''));for(const evidence of item.evidence){card.append(el('p',evidence.description));if(evidence.address)card.append(el('code',evidence.address));}reviewList.append(card);}if(!review.cases.length)reviewList.append(el('p','No matching evidence found in recorded cashouts and claims. This does not guarantee that every member has only one account.'));}catch(error){reviewList.replaceChildren(el('p',error.message));}finally{refresh.disabled=false;}}
   refresh.onclick=refreshReviews;await refreshReviews();
  }
  accessPanel.append(el('h2','Admin access and benefits'));
