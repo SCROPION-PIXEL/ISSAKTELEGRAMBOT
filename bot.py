@@ -3590,13 +3590,7 @@ async def info_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             f"Username: {escape(username)}\nStatus: {escape(details['status'])}\nWarnings: {details['warns']}/3\n"
             f"Joined: {stamp(details['joined_at'])}\nLanguage: {escape(details['language'] or 'Not available')}\n"
             f"Accepted messages: {details['messages']:,}\nLast recorded message: {stamp(details['last_message_at'])}")
-    controls = []
-    if os.getenv("MINI_APP_URL", "").startswith("https://"):
-        username = (await context.bot.get_me()).username
-        for command, label in [("warn", "Warns / Warn"), ("mute", "Mute"), ("ban", "Ban")]:
-            if await command_allowed_for_user(update.effective_chat.id, update.effective_user.id, command, context):
-                controls.append(InlineKeyboardButton(label, url=f"https://t.me/{username}?startapp=info_{update.effective_chat.id}_{details['id']}_{command}"))
-    await update.effective_message.reply_text(text, parse_mode="HTML", reply_markup=InlineKeyboardMarkup([controls]) if controls else None)
+    await update.effective_message.reply_text(text, parse_mode="HTML")
 
 
 async def warn_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
