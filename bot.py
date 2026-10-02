@@ -3294,7 +3294,7 @@ async def leaderboard_command(update: Update, context: ContextTypes.DEFAULT_TYPE
         "points",
         "points",
         update.effective_user.id,
-        animated=True,
+        animated=False,
     )
     await reply_with_card(update, panel)
 

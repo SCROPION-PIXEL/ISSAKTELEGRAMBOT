@@ -1,0 +1,12 @@
+.env
+.env.*
+!.env.example
+.venv
+.git
+data
+sources
+output
+__pycache__
+**/__pycache__
+*.db
+*.sqlite*

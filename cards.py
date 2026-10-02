@@ -66,7 +66,8 @@ def _font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFont.I
     for name in names:
         if Path(name).is_file():
             return ImageFont.truetype(name, size=size)
-    return ImageFont.load_default()
+    # Pillow's scalable fallback must retain the requested size on minimal hosts.
+    return ImageFont.load_default(size=size)
 
 
 def _text_width(draw: ImageDraw.ImageDraw, text: str, font) -> float:
