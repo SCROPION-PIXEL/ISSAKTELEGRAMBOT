@@ -21,6 +21,7 @@ from telegram import Bot
 from telegram.constants import ChatMemberStatus
 from telegram.error import TelegramError
 from supporters import verified_supporter, mark_ranking_supporters
+from developer_access import is_developer
 from economy import member_message_periods, member_claim_streak, claim_streak_leaderboard, chatter_period_leaderboard, chatter_period_rank, member_rank
 from cashout_store import initialize_cashouts, reserve_cashout, mark_cashout_notified, release_undelivered_cashout, CashoutError, CASHOUT_METHODS
 from cashout_flow import CashoutFlow
@@ -93,9 +94,47 @@ class StaffAction(GroupPayload):
     reason: str = "Warning issued by a group administrator."
 
 
+class DeveloperPermission(GroupPayload):
+    target_id: StrictInt
+    capability: str
+    enabled: bool
+
+
+@app.post("/api/developer")
+async def developer_dashboard(payload: GroupPayload):
+    import bot as moderation
+    user = authenticated_user(payload.init_data)
+    if not is_developer(user["id"]):
+        raise HTTPException(403, "Developer access only.")
+    await require_group_member(payload.chat_id, user)
+    async with Bot(BOT_TOKEN) as bot:
+        admins = await bot.get_chat_administrators(payload.chat_id)
+    capabilities = [("command:" + name, "/" + name) for name in moderation.PERMISSION_COMMANDS] + [("benefit:" + key, label) for key, label in moderation.BENEFIT_OPTIONS]
+    return {"admins": [{"id": entry.user.id, "name": entry.user.full_name, "role": entry.status, "permissions": {key: admin_permission(payload.chat_id, entry.user.id, key, key.startswith("command:") and key.split(":",1)[1] not in moderation.OWNER_CAPABILITIES) for key, _ in capabilities}} for entry in admins if not entry.user.is_bot], "capabilities": [{"key": key, "label": label} for key, label in capabilities]}
+
+
+@app.post("/api/developer/permission")
+async def developer_permission(payload: DeveloperPermission):
+    import bot as moderation
+    user = authenticated_user(payload.init_data)
+    if not is_developer(user["id"]):
+        raise HTTPException(403, "Developer access only.")
+    await require_group_member(payload.chat_id, user)
+    async with Bot(BOT_TOKEN) as bot:
+        target = await bot.get_chat_member(payload.chat_id, payload.target_id)
+        if target.status not in ADMIN_STATUSES or target.user.is_bot:
+            raise HTTPException(400, "Select a current administrator or owner.")
+        try:
+            moderation.save_permission(payload.chat_id, payload.target_id, payload.capability, payload.enabled, user["id"])
+        except ValueError as error:
+            raise HTTPException(400, str(error)) from error
+        await moderation.sync_admin_permission_menu(bot, payload.chat_id, target)
+    return {"message": "Permission updated."}
+
+
 async def require_staff(chat_id, user):
     member = await require_group_member(chat_id, user)
-    if member.status not in ADMIN_STATUSES:
+    if member.status not in ADMIN_STATUSES and not is_developer(user["id"]):
         raise HTTPException(403, "Only group administrators and the owner can access staff tools.")
     return member
 
@@ -105,7 +144,8 @@ async def staff_dashboard(payload: GroupPayload):
     import bot as moderation
     user = authenticated_user(payload.init_data)
     actor = await require_staff(payload.chat_id, user)
-    owner = actor.status == ChatMemberStatus.OWNER
+    developer = is_developer(user["id"])
+    owner = actor.status == ChatMemberStatus.OWNER or developer
     commands = moderation.OWNER_MENU_COMMANDS
     # Include explicitly delegated owner commands, excluding owner-exclusive controls.
     allowed = [command for command in commands if owner or (
@@ -123,7 +163,7 @@ async def staff_dashboard(payload: GroupPayload):
     if not owner:
         admin_menu_names = {c.command for c in moderation.ADMIN_MENU_COMMANDS}
         allowed = [c for c in allowed if c.command not in admin_menu_names or moderation.command_visibility_enabled(payload.chat_id, "admin", c.command)]
-    return {"role": "owner" if owner else "admin", "commands": [{"name": c.command, "description": c.description, "in_app": c.command in {"warn", "unwarn", "mute", "unmute", "ban", "unban", "setbal", "grant"}} for c in allowed], "referrals": referrals}
+    return {"role": "developer" if developer else "owner" if owner else "admin", "commands": [{"name": c.command, "description": c.description, "in_app": c.command in {"warn", "unwarn", "mute", "unmute", "ban", "unban", "setbal", "grant"}} for c in allowed], "referrals": referrals}
 
 
 @app.post("/api/staff/action")
@@ -137,7 +177,7 @@ async def staff_action(payload: StaffAction):
     command = payload.command
     if command not in {"warn", "unwarn", "mute", "unmute", "ban", "unban", "setbal", "grant"}:
         raise HTTPException(400, "Use this command through Telegram with the required reply or controls.")
-    if actor.status != ChatMemberStatus.OWNER and (
+    if not is_developer(user["id"]) and actor.status != ChatMemberStatus.OWNER and (
         command in moderation.NON_DELEGATABLE_OWNER_COMMANDS or not admin_permission(
             payload.chat_id, user["id"], "command:" + command, command not in moderation.OWNER_CAPABILITIES)):
         raise HTTPException(403, "The owner has not permitted this command for you.")
@@ -238,7 +278,7 @@ async def require_group_member(chat_id: int, user: dict):
     member = await group_member(chat_id, user["id"])
     if member.status in {ChatMemberStatus.LEFT, ChatMemberStatus.BANNED}:
         raise HTTPException(status_code=403, detail="You are not a member of this group.")
-    if member.status == ChatMemberStatus.ADMINISTRATOR and not admin_permission(chat_id, user["id"], "command:app", True):
+    if not is_developer(user["id"]) and member.status == ChatMemberStatus.ADMINISTRATOR and not admin_permission(chat_id, user["id"], "command:app", True):
         raise HTTPException(status_code=403, detail="The owner has disabled mini app access for you.")
     if member.status == ChatMemberStatus.RESTRICTED and not member.is_member:
         raise HTTPException(status_code=403, detail="You are not a member of this group.")
@@ -305,6 +345,7 @@ async def dashboard_data(chat_id: int, user: dict) -> dict:
         "group": {"id": chat_id, "title": title},
         "is_admin": member.status in ADMIN_STATUSES,
         "is_owner": member.status == ChatMemberStatus.OWNER,
+        "is_developer": is_developer(user["id"]),
         "can_grant": member.status == ChatMemberStatus.OWNER or (
             member.status == ChatMemberStatus.ADMINISTRATOR and admin_permission(chat_id, user["id"], "command:grant")),
         "can_claim": (member.status not in ADMIN_STATUSES or admin_permission(chat_id, user["id"], "benefit:claims")) and (

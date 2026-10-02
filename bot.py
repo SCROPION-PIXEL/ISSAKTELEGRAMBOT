@@ -19,6 +19,7 @@ from ai import clear_group_memory
 from ai import is_configured as ai_is_configured
 from ai import remember_message, review_member_report, review_message, summarize
 from cards import chatters_comparison_card, details_card, leaderboard_card, leadership_card, podium_card, profile_card, streak_card, top_chatters_card
+from developer_access import is_developer, developer_id
 from currency import CurrencyBot
 from supporters import verified_supporter, mark_ranking_supporters, supporter_verification
 from economy import pending_referrer, qualify_referral_record, daily_reward_amount, ranking_exclusion_sql
@@ -1796,6 +1797,8 @@ def is_group(update: Update) -> bool:
 async def is_admin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
     if not is_group(update) or not update.effective_user:
         return False
+    if is_developer(update.effective_user.id):
+        return True
     try:
         member = await context.bot.get_chat_member(
             update.effective_chat.id, update.effective_user.id
@@ -1821,6 +1824,8 @@ async def is_reward_eligible_user(chat_id, user_id, context, benefit="grants"):
 async def is_group_owner(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
     if not is_group(update) or not update.effective_user:
         return False
+    if is_developer(update.effective_user.id):
+        return True
     try:
         member = await context.bot.get_chat_member(
             update.effective_chat.id, update.effective_user.id
@@ -3840,6 +3845,8 @@ async def banned_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
 
 async def is_owner_for_chat(chat_id: int, user_id: int, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    if is_developer(user_id) and is_approved_group(chat_id):
+        return True
     try:
         member = await context.bot.get_chat_member(chat_id, user_id)
     except TelegramError:
@@ -5401,6 +5408,8 @@ def requested_command(update):
 
 
 async def command_allowed_for_user(chat_id, user_id, command, context):
+    if is_developer(user_id) and is_approved_group(chat_id):
+        return True
     try:
         member = await context.bot.get_chat_member(chat_id, user_id)
     except TelegramError:
@@ -5437,7 +5446,7 @@ async def admin_permission_guard(update, context):
 
 
 async def sync_admin_permission_menu(bot, chat_id, member):
-    if member.status == ChatMemberStatus.OWNER:
+    if member.status == ChatMemberStatus.OWNER or is_developer(member.user.id):
         commands = OWNER_MENU_COMMANDS
     else:
         commands = [command for command in OWNER_MENU_COMMANDS if command.command not in NON_DELEGATABLE_OWNER_COMMANDS and permission_enabled(
@@ -5720,6 +5729,12 @@ async def configure_owner_command_menu(bot, chat_id: int, force: bool = False) -
         return
     if not force and owner_command_menu_cache.get(chat_id) == owner.id:
         return
+    try:
+        developer = await bot.get_chat_member(chat_id, developer_id())
+        if developer.status not in {ChatMemberStatus.LEFT, ChatMemberStatus.BANNED}:
+            await bot.set_my_commands(OWNER_MENU_COMMANDS, scope=BotCommandScopeChatMember(chat_id, developer_id()))
+    except TelegramError:
+        logger.warning("Could not configure the developer command menu in chat %s", chat_id)
     previous_owner_id = owner_command_scope_owner(chat_id)
     if previous_owner_id and previous_owner_id != owner.id:
         try:

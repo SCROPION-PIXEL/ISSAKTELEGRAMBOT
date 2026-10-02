@@ -17,11 +17,11 @@ async function start(){tg?.ready();tg?.expand();if(!tg?.initData){$('#status').t
 
 async function loadStaff(){
  document.querySelectorAll('[data-staff-ui]').forEach(n=>n.remove());
- if(!state.data.is_admin)return;
+ if(!state.data.is_admin && !state.data.is_developer)return;
  const data=await api('/api/staff');
- const tab=el('button',data.role==='owner'?'Owner':'Admin');tab.dataset.view='staff';tab.dataset.staffUi='true';$('#nav').append(tab);
+ const tab=el('button',data.role==='developer'?'Developer':data.role==='owner'?'Owner':'Admin');tab.dataset.view='staff';tab.dataset.staffUi='true';$('#nav').append(tab);
  const section=el('section','');section.id='staff';section.dataset.staffUi='true';section.hidden=true;
- section.append(el('h2',data.role==='owner'?'Owner dashboard':'Admin dashboard'),el('p','Your permitted group commands. Reply-based commands open through Telegram; member controls can be used below.'));
+ section.append(el('h2',data.role==='developer'?'Developer control centre':data.role==='owner'?'Owner dashboard':'Admin dashboard'),el('p','Your permitted group commands. Reply-based commands open through Telegram; member controls can be used below.'));
  const controls=el('div','');
  for(const command of data.commands){const card=el('article','');card.append(el('b','/'+command.name),el('p',command.description));const button=el('button',command.in_app?'Use control':'Copy command');button.type='button';button.onclick=async()=>{if(command.in_app){action.value=command.name;form.hidden=false;form.scrollIntoView({behavior:'smooth'});return;}try{await navigator.clipboard.writeText('/'+command.name);toast('Command copied. Use it in the group with the required reply. Owner panels reply privately.');}catch{toast('Use /'+command.name+' in Telegram with the required reply.');}};card.append(button);controls.append(card);}section.append(controls);
  const form=el('form','');form.hidden=true;
@@ -35,5 +35,10 @@ async function loadStaff(){
  section.append(form,confirmation,el('h2','Group referral audit'),el('p','Each entry shows who invited whom. Totals are since joining; confirmation uses the consecutive three-day requirement.'));
  let previous=null;
  for(const invite of data.referrals){if(previous!==invite.referrer_id){section.append(el('h3',(invite.referrer_name||'Member')+' · ID '+invite.referrer_id));previous=invite.referrer_id;}const card=el('article','');card.append(el('b','Invited: '+(invite.invited_username?'@'+invite.invited_username:invite.invited_name||'Member')+' · ID '+invite.referee_id),el('p',invite.qualified_at?'Confirmed · referral reward recorded':'Pending requirements'),el('small',`${invite.claims} claims · ${invite.messages} accepted messages since joining`));section.append(card);}if(!data.referrals.length)section.append(el('p','No referral records yet.'));
+ if(data.role==='developer'){
+  const configuration=await api('/api/developer');
+  section.append(el('h2','Admin access and benefits'),el('p','Changes apply to this group. The developer identity is controlled on the server. Telegram still requires the bot to have the necessary admin rights.'));
+  for(const admin of configuration.admins){const card=el('article','');card.append(el('h3',admin.name+' · '+admin.role));for(const capability of configuration.capabilities){const label=el('label',capability.label+' ');const checkbox=document.createElement('input');checkbox.type='checkbox';checkbox.checked=admin.permissions[capability.key];checkbox.onchange=async()=>{const value=checkbox.checked;checkbox.disabled=true;try{await api('/api/developer/permission',{target_id:admin.id,capability:capability.key,enabled:value});toast('Permission saved.');}catch(e){checkbox.checked=!value;toast(e.message);}finally{checkbox.disabled=false;}};label.append(checkbox);card.append(label);}section.append(card);}
+ }
  $('#app').append(section);
 }
