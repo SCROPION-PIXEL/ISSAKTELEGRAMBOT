@@ -21,6 +21,10 @@ from telegram import Bot
 from telegram.constants import ChatMemberStatus
 from telegram.error import TelegramError
 from supporters import verified_supporter, mark_ranking_supporters
+from economy import member_message_periods, member_claim_streak, claim_streak_leaderboard, chatter_period_leaderboard, chatter_period_rank, member_rank
+from cashout_store import initialize_cashouts, reserve_cashout, mark_cashout_notified, release_undelivered_cashout, CashoutError, CASHOUT_METHODS
+from cashout_flow import CashoutFlow
+from pydantic import StrictInt
 from economy import pending_referrer, qualify_referral_record, daily_reward_amount
 
 from economy import (
@@ -57,6 +61,7 @@ if not BOT_TOKEN:
     raise RuntimeError("TELEGRAM_BOT_TOKEN is required to run the Mini App.")
 
 initialise_economy()
+initialize_cashouts(DATABASE_PATH)
 app = FastAPI(title="Group Pulse Mini App", docs_url=None, redoc_url=None)
 app.mount("/assets", StaticFiles(directory=STATIC_DIR), name="assets")
 
@@ -72,6 +77,13 @@ class GroupPayload(AuthPayload):
 class TransferPayload(GroupPayload):
     recipient_id: int
     amount: int
+
+
+class CashoutPayload(GroupPayload):
+    coins: StrictInt
+    method: str
+    address: str
+    confirmation_token: str
 
 
 def authenticated_user(init_data: str) -> dict:
@@ -90,7 +102,9 @@ def authenticated_user(init_data: str) -> dict:
         user = json.loads(pairs["user"])
     except (KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
         raise HTTPException(status_code=401, detail="Invalid Telegram session.") from error
-    if time.time() - auth_date > 86_400:
+    if not isinstance(user, dict) or type(user.get("id")) is not int or not 0 < user["id"]:
+        raise HTTPException(status_code=401, detail="Invalid Telegram user.")
+    if not -60 <= time.time() - auth_date <= 86_400:
         raise HTTPException(status_code=401, detail="Telegram session expired. Reopen the Mini App.")
     return user
 
@@ -100,7 +114,8 @@ def registered_groups() -> list[int]:
         return []
     with sqlite3.connect(DATABASE_PATH) as database:
         rows = database.execute("SELECT chat_id FROM group_settings").fetchall()
-    return [row[0] for row in rows]
+    approved = {int(value.strip()) for value in os.getenv("APPROVED_GROUP_IDS", "").split(",") if value.strip()}
+    return [row[0] for row in rows if row[0] in approved]
 
 
 async def group_member(chat_id: int, user_id: int):
@@ -119,6 +134,8 @@ async def require_group_member(chat_id: int, user: dict):
         raise HTTPException(status_code=403, detail="You are not a member of this group.")
     if member.status == ChatMemberStatus.ADMINISTRATOR and not admin_permission(chat_id, user["id"], "command:app", True):
         raise HTTPException(status_code=403, detail="The owner has disabled mini app access for you.")
+    if member.status == ChatMemberStatus.RESTRICTED and not member.is_member:
+        raise HTTPException(status_code=403, detail="You are not a member of this group.")
     return member
 
 
@@ -156,7 +173,26 @@ async def dashboard_data(chat_id: int, user: dict) -> dict:
         title = chat.title or "Group"
     except TelegramError:
         title = "Group"
-    boards = all_leaderboards(chat_id, excluded_ids=excluded)
+    boards = {
+        "points": all_leaderboards(chat_id, limit=10, excluded_ids=excluded)["points"],
+        "today": chatter_period_leaderboard(chat_id, "today", 10, excluded),
+        "month": chatter_period_leaderboard(chat_id, "month", 10, excluded),
+        "streak": claim_streak_leaderboard(chat_id, 10, excluded),
+    }
+    periods = member_message_periods(chat_id, user["id"])
+    streak = member_claim_streak(chat_id, user["id"], excluded)
+    streak["streak_days"] = streak["current_streak"]
+    for entry in boards["streak"]:
+        entry["streak_days"] = entry["current_streak"]
+    with sqlite3.connect(DATABASE_PATH) as database:
+        database.row_factory = sqlite3.Row
+        claims = database.execute("SELECT COUNT(*) FROM daily_claims WHERE chat_id=? AND user_id=?", (chat_id, user["id"])).fetchone()[0]
+        tables = {row[0] for row in database.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        invites = [dict(row) for row in database.execute("SELECT r.*, s.display_name, s.username FROM referrals r LEFT JOIN member_stats s ON s.chat_id=r.chat_id AND s.user_id=r.referee_id WHERE r.chat_id=? AND r.referrer_id=? ORDER BY r.created_at DESC", (chat_id, user["id"]))] if "referrals" in tables else []
+        link = database.execute("SELECT invite_link FROM referral_invite_links WHERE chat_id=? AND owner_id=?", (chat_id, user["id"])).fetchone() if "referral_invite_links" in tables else None
+        for invite in invites:
+            invite["claims"] = database.execute("SELECT COUNT(*) FROM daily_claims WHERE chat_id=? AND user_id=? AND claimed_on>=date(?, 'unixepoch')", (chat_id, invite["referee_id"], invite["created_at"])).fetchone()[0]
+            invite["messages"] = database.execute("SELECT COALESCE(SUM(message_count),0) FROM member_message_days WHERE chat_id=? AND user_id=? AND activity_date>=date(?, 'unixepoch')", (chat_id, invite["referee_id"], invite["created_at"])).fetchone()[0]
     async with Bot(BOT_TOKEN) as telegram_bot:
         await mark_ranking_supporters(telegram_bot, [entry for entries in boards.values() for entry in entries])
     return {
@@ -167,14 +203,65 @@ async def dashboard_data(chat_id: int, user: dict) -> dict:
         "can_claim": (member.status not in ADMIN_STATUSES or admin_permission(chat_id, user["id"], "benefit:claims")) and (
             member.status != ChatMemberStatus.ADMINISTRATOR or admin_permission(chat_id, user["id"], "command:claim", True)),
         "me": member_summary(chat_id, user["id"]),
+        "profile": {"name": display_name(user), "username": user.get("username"), "photo_url": user.get("photo_url"), "id": user["id"]},
+        "activity": {**periods, **streak, "total_claims": claims},
+        "referrals": {"link": link[0] if link else None, "members": invites},
+        "positions": {"points": member_rank(chat_id, user["id"], "points", excluded), "today": chatter_period_rank(chat_id, user["id"], "today", excluded), "month": chatter_period_rank(chat_id, user["id"], "month", excluded), "streak": streak.get("rank")},
+        "cashout_methods": list(CASHOUT_METHODS),
         "leaderboards": boards,
         "daily_reward": DAILY_REWARD_POINTS,
     }
 
 
+@app.post("/api/referral")
+async def referral(payload: GroupPayload):
+    user = authenticated_user(payload.init_data)
+    member = await require_group_member(payload.chat_id, user)
+    if member.status in ADMIN_STATUSES and not admin_permission(payload.chat_id, user["id"], "benefit:referrals"):
+        raise HTTPException(403, "Referral benefits are disabled for your account.")
+    with sqlite3.connect(DATABASE_PATH) as database:
+        existing = database.execute("SELECT invite_link FROM referral_invite_links WHERE chat_id=? AND owner_id=?", (payload.chat_id, user["id"])).fetchone()
+    if existing:
+        return {"link": existing[0]}
+    async with Bot(BOT_TOKEN) as bot:
+        invite = await bot.create_chat_invite_link(payload.chat_id, name=f"ref-{user['id']}")
+    with sqlite3.connect(DATABASE_PATH) as database:
+        database.execute("INSERT OR IGNORE INTO referral_invite_links(chat_id,owner_id,owner_name,invite_link,created_at) VALUES(?,?,?,?,?)", (payload.chat_id, user["id"], display_name(user), invite.invite_link, int(time.time())))
+        link = database.execute("SELECT invite_link FROM referral_invite_links WHERE chat_id=? AND owner_id=?", (payload.chat_id, user["id"])).fetchone()[0]
+    return {"link": link}
+
+
+@app.post("/api/cashout")
+async def cashout(payload: CashoutPayload):
+    user = authenticated_user(payload.init_data)
+    member = await require_group_member(payload.chat_id, user)
+    if member.status in ADMIN_STATUSES and not admin_permission(payload.chat_id, user["id"], "benefit:cashout"):
+        raise HTTPException(403, "Cashout benefits are disabled for your account.")
+    if member.status == ChatMemberStatus.ADMINISTRATOR and not admin_permission(payload.chat_id, user["id"], "command:cashout", True):
+        raise HTTPException(403, "Cashout access is disabled for your account.")
+    async with Bot(BOT_TOKEN) as bot:
+        admins = await bot.get_chat_administrators(payload.chat_id)
+        owner = next((entry.user for entry in admins if entry.status == ChatMemberStatus.OWNER), None)
+        if owner is None:
+            raise HTTPException(503, "The group owner could not be verified.")
+        try:
+            request = reserve_cashout(DATABASE_PATH, payload.chat_id, user["id"], display_name(user), user.get("username"), payload.coins, payload.method, payload.address, payload.confirmation_token)
+        except CashoutError as error:
+            raise HTTPException(400, str(error)) from error
+        if not request["notified_at"] and request["status"] == "pending":
+            flow = CashoutFlow(DATABASE_PATH, None, None, None, None, None, {})
+            try:
+                await bot.send_message(owner.id, flow.summary(request), reply_markup=flow.review_buttons(request))
+                request = mark_cashout_notified(DATABASE_PATH, request["id"], owner.id)
+            except TelegramError as error:
+                release_undelivered_cashout(DATABASE_PATH, request["id"])
+                raise HTTPException(503, "The owner could not receive the request. Reserved coins were returned. Ask the owner to start the bot privately.") from error
+    return {"id": request["id"], "status": request["status"], "coins": request["coins"], "usd_cents": request["usd_cents"]}
+
+
 @app.get("/", include_in_schema=False)
 async def index() -> FileResponse:
-    return FileResponse(STATIC_DIR / "index.html")
+    return FileResponse(STATIC_DIR / "dashboard.html")
 
 
 @app.post("/api/groups")

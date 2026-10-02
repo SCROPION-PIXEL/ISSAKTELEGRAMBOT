@@ -3415,6 +3415,14 @@ async def open_mini_app(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 async def app_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not await require_group_command(update, "Use /app in a group."):
         return
+    url = os.getenv("MINI_APP_URL", "").strip()
+    if url.startswith("https://"):
+        username = (await context.bot.get_me()).username
+        await update.effective_message.reply_text(
+            "Open your member dashboard: profile, activity, referrals, rankings and cashout.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Open dashboard", url=f"https://t.me/{username}?startapp")]]),
+        )
+        return
     await update.effective_message.reply_text(
         "GC APP\n\nThe app is currently under maintenance by the staff team. "
         "Please try again later."
