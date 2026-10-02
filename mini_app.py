@@ -67,6 +67,14 @@ app = FastAPI(title="Group Pulse Mini App", docs_url=None, redoc_url=None)
 app.mount("/assets", StaticFiles(directory=STATIC_DIR), name="assets")
 
 
+@app.middleware("http")
+async def dashboard_cache_policy(request, call_next):
+    response = await call_next(request)
+    # Telegram webviews must fetch current controls and never retain private API data.
+    response.headers["Cache-Control"] = "no-store, max-age=0"
+    return response
+
+
 class AuthPayload(BaseModel):
     init_data: str
 
@@ -98,6 +106,16 @@ class DeveloperPermission(GroupPayload):
     target_id: StrictInt
     capability: str
     enabled: bool
+
+
+@app.post("/api/developer/account-review")
+async def developer_account_review(payload: GroupPayload):
+    from account_review import possible_multiple_accounts
+    user = authenticated_user(payload.init_data)
+    if not is_developer(user["id"]):
+        raise HTTPException(403, "Developer access only.")
+    await require_group_member(payload.chat_id, user)
+    return {"cases": possible_multiple_accounts(DATABASE_PATH, payload.chat_id)}
 
 
 @app.post("/api/developer")
