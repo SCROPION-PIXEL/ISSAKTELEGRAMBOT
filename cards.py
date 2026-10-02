@@ -448,7 +448,17 @@ def _large_coin(size: int) -> Image.Image:
     padding = max(2, diameter // 40)
     draw.ellipse((padding, padding, diameter - padding - 1, diameter - padding - 1),
                  fill="#000000", outline="#FFFFFF", width=max(3, diameter // 20))
-    draw.text((diameter / 2, diameter / 2), "₿", fill="#FFFFFF", font=_font(round(diameter * .64), bold=True), anchor="mm")
+    # Draw the BAN mark directly: server fonts may not contain the Bitcoin glyph.
+    def box(left, top, right, bottom):
+        return tuple(round(value * diameter) for value in (left, top, right, bottom))
+
+    for left in (.43, .54):
+        draw.rectangle(box(left, .20, left + .055, .80), fill="#FFFFFF")
+    draw.rounded_rectangle(box(.36, .29, .65, .51), radius=round(diameter * .08), fill="#FFFFFF")
+    draw.rounded_rectangle(box(.36, .47, .68, .71), radius=round(diameter * .09), fill="#FFFFFF")
+    draw.rectangle(box(.36, .29, .43, .71), fill="#FFFFFF")
+    draw.rounded_rectangle(box(.44, .36, .58, .44), radius=round(diameter * .03), fill="#000000")
+    draw.rounded_rectangle(box(.44, .55, .61, .63), radius=round(diameter * .03), fill="#000000")
     return coin.resize((size, size), Image.Resampling.LANCZOS)
 
 
