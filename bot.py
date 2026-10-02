@@ -5951,6 +5951,17 @@ def plans_keyboard():
     return InlineKeyboardMarkup([[InlineKeyboardButton('Plans & one-hour trial', web_app=WebAppInfo(url=url))]])
 
 
+async def group_id_command(update, context):
+    if not is_group(update):
+        await update.effective_message.reply_text('Send /groupid inside the group you want to connect, not in this private chat.')
+        raise ApplicationHandlerStop
+    await update.effective_message.reply_text(
+        f'📋 <b>Your group ID</b>\n\n<code>{update.effective_chat.id}</code>\n\n'
+        'Copy the entire number, including the minus sign. Return to Plans, paste it into the group-ID field, then start your trial or connect your paid plan. Only the group owner can connect it.',
+        parse_mode='HTML')
+    raise ApplicationHandlerStop
+
+
 async def plans_command(update, context):
     if is_group(update):
         await update.effective_message.reply_text('Choose your plan privately.', reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton('Open Plans', url=f'https://t.me/{context.bot.username}?start=plans')]]))
@@ -6072,6 +6083,7 @@ def main() -> None:
         .post_shutdown(stop_bot_services)
         .build()
     )
+    app.add_handler(CommandHandler('groupid', group_id_command), group=-11)
     app.add_handler(MessageHandler(filters.ALL, subscription_guard), group=-10)
     app.add_handler(CallbackQueryHandler(subscription_guard), group=-10)
     app.add_handler(PreCheckoutQueryHandler(stars_checkout), group=-10)
