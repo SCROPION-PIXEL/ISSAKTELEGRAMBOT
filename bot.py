@@ -59,6 +59,7 @@ from telegram import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     MessageEntity,
+    MenuButtonWebApp,
     Update,
     WebAppInfo,
 )
@@ -1891,6 +1892,8 @@ async def private_chat_guard(update: Update, context: ContextTypes.DEFAULT_TYPE)
     message = update.effective_message
     if not chat or chat.type != ChatType.PRIVATE or not user:
         return
+    if message and (message.text or "").split(" ", 1)[0].split("@", 1)[0].lower() in {"/start", "/app"}:
+        return
     if cashout_ui().allows_private_message(update, context):
         return
     if await is_admin_of_registered_group(user.id, context):
@@ -1997,8 +2000,23 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         )
         return
     await update.effective_message.reply_text(
-        "This bot works inside its Telegram groups. Member commands are available only in the group."
+        "Welcome to BANNER.\n\n"
+        "Your BAN command chat dashboard brings together:\n"
+        "• Your profile and coin balance\n"
+        "• Daily claims and message activity\n"
+        "• Referral links and confirmed invitations\n"
+        "• Group rankings and claim streaks\n"
+        "• Cashout requests\n\n"
+        "Tap Open Mini App below to begin. Group administrators, the owner and the developer see their permitted controls after signing in.",
+        reply_markup=private_app_keyboard(),
     )
+
+
+def private_app_keyboard():
+    url = os.getenv("MINI_APP_URL", "").strip()
+    if url.startswith("https://"):
+        return InlineKeyboardMarkup([[InlineKeyboardButton("Open Mini App", web_app=WebAppInfo(url=url))]])
+    return None
 
 
 def _panel_command_enabled(chat_id: int | None, role: str, command: str) -> bool:
@@ -3418,6 +3436,9 @@ async def open_mini_app(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
 
 async def app_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.effective_chat and update.effective_chat.type == ChatType.PRIVATE:
+        await update.effective_message.reply_text("Open your BAN member dashboard.", reply_markup=private_app_keyboard())
+        return
     if not await require_group_command(update, "Use /app in a group."):
         return
     url = os.getenv("MINI_APP_URL", "").strip()
@@ -5809,6 +5830,27 @@ async def start_bot_services(application: Application) -> None:
     enforce_warning_cap()
     application.bot_data["warning_reset_task"] = asyncio.create_task(daily_warning_reset_loop())
     await configure_command_menu(application)
+    await configure_private_app(application.bot)
+
+
+async def configure_private_app(bot):
+    """Set Telegram's before-Start description and persistent private app button."""
+    try:
+        await bot.set_my_description(
+            "Welcome to BANNER — the BAN command chat bot.\n\n"
+            "Your profile and coin balance\n"
+            "Daily claims, activity and streaks\n"
+            "Referral invitations and group rankings\n"
+            "Cashout requests\n"
+            "Permission-based staff dashboards\n\n"
+            "Press Start, then Open Mini App. You must belong to an approved group to access its dashboard."
+        )
+        await bot.set_my_short_description("BAN command chat: claims, activity, referrals, rankings and your member dashboard.")
+        url = os.getenv("MINI_APP_URL", "").strip()
+        if url.startswith("https://"):
+            await bot.set_chat_menu_button(menu_button=MenuButtonWebApp(text="Open Mini App", web_app=WebAppInfo(url=url)))
+    except TelegramError:
+        logger.exception("Could not configure the private Mini App welcome and menu")
 
 
 async def stop_bot_services(application: Application) -> None:
