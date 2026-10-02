@@ -41,9 +41,21 @@ async function loadStaff(){
  const data=await api('/api/staff');
  const tab=el('button',data.role==='developer'?'Developer':data.role==='owner'?'Owner':'Admin');tab.dataset.view='staff';tab.dataset.staffUi='true';$('#nav').append(tab);
  const section=el('section','');section.id='staff';section.dataset.staffUi='true';section.hidden=true;
- section.append(el('h2',data.role==='developer'?'Developer control centre':data.role==='owner'?'Owner dashboard':'Admin dashboard'),el('p','Your permitted group commands. Reply-based commands open through Telegram; member controls can be used below.'));
- const controls=el('div','');
- for(const command of data.commands){const card=el('article','');card.append(el('b','/'+command.name),el('p',command.description));const button=el('button',command.in_app?'Use control':'Copy command');button.type='button';button.onclick=async()=>{if(command.in_app){action.value=command.name;form.hidden=false;form.scrollIntoView({behavior:'smooth'});return;}try{await navigator.clipboard.writeText('/'+command.name);toast('Command copied. Use it in the group with the required reply. Owner panels reply privately.');}catch{toast('Use /'+command.name+' in Telegram with the required reply.');}};card.append(button);controls.append(card);}section.append(controls);
+ const heading=el('h2',data.role==='developer'?'Developer control centre':data.role==='owner'?'Owner dashboard':'Admin dashboard');
+ const intro=el('p','Member tools and group reviews. Find your permitted commands in My Commands.');
+ section.append(heading,intro);
+ const staffTabs=el('nav','');staffTabs.className='staff-tabs';staffTabs.setAttribute('aria-label','Staff views');
+ const overviewButton=el('button','Overview'),commandsButton=el('button','My Commands');overviewButton.type=commandsButton.type='button';staffTabs.append(overviewButton,commandsButton);section.append(staffTabs);
+ const controls=el('div','');controls.className='my-commands';controls.hidden=true;
+ const overview=el('div','');overview.className='staff-overview';
+ function showStaffTab(view){const commands=view==='commands';controls.hidden=!commands;overview.hidden=commands;overviewButton.classList.toggle('active',!commands);commandsButton.classList.toggle('active',commands);overviewButton.setAttribute('aria-pressed',String(!commands));commandsButton.setAttribute('aria-pressed',String(commands));}
+ overviewButton.onclick=()=>showStaffTab('overview');commandsButton.onclick=()=>showStaffTab('commands');showStaffTab('overview');
+ const filter=document.createElement('input');filter.type='search';filter.placeholder='Find a command';filter.setAttribute('aria-label','Search your commands');controls.append(filter);
+ const commandList=el('div','');commandList.className='command-list';controls.append(commandList);
+ const empty=el('p','No matching commands.');empty.hidden=true;controls.append(empty);
+ for(const command of data.commands){const card=el('div','');card.className='command-row';card.dataset.search=(command.name+' '+command.description).toLowerCase();const description=el('div','');description.append(el('b','/'+command.name),el('small',command.description));card.append(description);const buttons=el('div','');buttons.className='command-actions';const copy=el('button','Copy');copy.type='button';copy.setAttribute('aria-label','Copy /'+command.name);copy.onclick=async()=>{try{await navigator.clipboard.writeText('/'+command.name);toast('/'+command.name+' copied.');}catch{const text=document.createElement('input');text.readOnly=true;text.value='/'+command.name;card.append(text);text.select();toast('Command selected. Tap and hold to copy.');}};buttons.append(copy);if(command.in_app){const use=el('button','Use');use.type='button';use.onclick=()=>{action.value=command.name;form.hidden=false;showStaffTab('overview');form.scrollIntoView({behavior:'smooth'});};buttons.append(use);}card.append(buttons);commandList.append(card);}
+ filter.oninput=()=>{let visible=0;for(const row of commandList.children){row.hidden=!row.dataset.search.includes(filter.value.trim().toLowerCase());if(!row.hidden)visible++;}empty.hidden=visible>0;};
+ section.append(controls,overview);
  const form=el('form','');form.hidden=true;
  const action=document.createElement('select');action.setAttribute('aria-label','Staff command');data.commands.filter(c=>c.in_app).forEach(c=>{const option=el('option','/'+c.name);option.value=c.name;action.append(option);});
  const target=document.createElement('input');target.type='number';target.min='1';target.required=true;target.placeholder='Member Telegram user ID';target.setAttribute('aria-label','Target member ID');
@@ -73,6 +85,7 @@ async function loadStaff(){
   section.append(el('h2','Admin access and benefits'),el('p','Changes apply to this group. The developer identity is controlled on the server. Telegram still requires the bot to have the necessary admin rights.'));
   for(const admin of configuration.admins){const card=el('article','');card.append(el('h3',admin.name+' · '+admin.role));for(const capability of configuration.capabilities){const label=el('label',capability.label+' ');const checkbox=document.createElement('input');checkbox.type='checkbox';checkbox.checked=admin.permissions[capability.key];checkbox.onchange=async()=>{const value=checkbox.checked;checkbox.disabled=true;try{await api('/api/developer/permission',{target_id:admin.id,capability:capability.key,enabled:value});toast('Permission saved.');}catch(e){checkbox.checked=!value;toast(e.message);}finally{checkbox.disabled=false;}};label.append(checkbox);card.append(label);}section.append(card);}
  }
+ for(const child of [...section.children])if(![heading,intro,staffTabs,controls,overview].includes(child))overview.append(child);
  $('#app').append(section);
  decorateNavigation();
  const launch=(tg?.initDataUnsafe?.start_param||'').match(/^info_(-?\d+)_(\d+)_(warn|mute|ban)$/);
