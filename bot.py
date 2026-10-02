@@ -20,6 +20,7 @@ from ai import is_configured as ai_is_configured
 from ai import remember_message, review_member_report, review_message, summarize
 from cards import chatters_comparison_card, details_card, leaderboard_card, leadership_card, podium_card, profile_card, streak_card, top_chatters_card
 from developer_access import is_developer, developer_id
+from member_info import member_info, record_join
 from currency import CurrencyBot
 from supporters import verified_supporter, mark_ranking_supporters, supporter_verification
 from economy import pending_referrer, qualify_referral_record, daily_reward_amount, ranking_exclusion_sql
@@ -3569,6 +3570,35 @@ async def give_points(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     )
 
 
+async def info_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not await require_admin(update, context):
+        return
+    target = replied_user(update)
+    query = command_argument(context) or (str(target.id) if target else "")
+    if not query:
+        await update.effective_message.reply_text("Reply to a member and send /info, or use /info @username or /info member_id.")
+        return
+    try:
+        details = await member_info(context.bot, DB_PATH, update.effective_chat.id, query)
+    except (ValueError, TelegramError) as error:
+        await update.effective_message.reply_text(str(error) if isinstance(error, ValueError) else "I could not verify that member with Telegram.")
+        return
+    def stamp(value):
+        return datetime.fromtimestamp(value, timezone.utc).strftime("%d %b %Y · %H:%M UTC") if value else "Not recorded"
+    username = "@" + details["username"] if details["username"] else "Not set"
+    text = (f"<b>MEMBER INFO</b>\n\nID: <code>{details['id']}</code>\nName: {escape(details['name'])}\n"
+            f"Username: {escape(username)}\nStatus: {escape(details['status'])}\nWarnings: {details['warns']}/3\n"
+            f"Joined: {stamp(details['joined_at'])}\nLanguage: {escape(details['language'] or 'Not available')}\n"
+            f"Accepted messages: {details['messages']:,}\nLast recorded message: {stamp(details['last_message_at'])}")
+    controls = []
+    if os.getenv("MINI_APP_URL", "").startswith("https://"):
+        username = (await context.bot.get_me()).username
+        for command, label in [("warn", "Warns / Warn"), ("mute", "Mute"), ("ban", "Ban")]:
+            if await command_allowed_for_user(update.effective_chat.id, update.effective_user.id, command, context):
+                controls.append(InlineKeyboardButton(label, url=f"https://t.me/{username}?startapp=info_{update.effective_chat.id}_{details['id']}_{command}"))
+    await update.effective_message.reply_text(text, parse_mode="HTML", reply_markup=InlineKeyboardMarkup([controls]) if controls else None)
+
+
 async def warn_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not await require_admin(update, context):
         return
@@ -4940,6 +4970,7 @@ async def track_referral_join(update, context):
     new_status = membership.new_chat_member.status
     if old_status not in outside or new_status in outside:
         return
+    record_join(DB_PATH, chat.id, user.id, int(membership.date.timestamp()))
     silent_return = getattr(getattr(membership, "invite_link", None), "name", "") or ""
     if not silent_return.startswith("return-"):
         mention = f"@{user.username}" if user.username else user.mention_html()
@@ -5292,6 +5323,7 @@ MEMBER_MENU_COMMANDS = [
 ]
 
 ADMIN_MENU_COMMANDS = MEMBER_MENU_COMMANDS + [
+    BotCommand("info", "Look up a member by reply, username or ID"),
     BotCommand("warn", "Warn a replied member; optional reason"),
     BotCommand("unwarn", "Clear all warnings for a replied member"),
     BotCommand("mute", "Mute a replied member"),
@@ -5932,6 +5964,7 @@ def main() -> None:
     app.add_handler(CommandHandler("setbal", setbal_command))
     app.add_handler(CommandHandler("ban", ban))
     app.add_handler(CommandHandler("warn", warn_command))
+    app.add_handler(CommandHandler("info", info_command))
     app.add_handler(CommandHandler("unwarn", unwarn_command))
     app.add_handler(CommandHandler("mute", mute))
     app.add_handler(CommandHandler("unmute", unmute))

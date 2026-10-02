@@ -102,6 +102,26 @@ class StaffAction(GroupPayload):
     reason: str = "Warning issued by a group administrator."
 
 
+class MemberInfoPayload(GroupPayload):
+    query: str
+
+
+@app.post("/api/staff/member-info")
+async def staff_member_info(payload: MemberInfoPayload):
+    from member_info import member_info
+    user=authenticated_user(payload.init_data)
+    actor=await require_staff(payload.chat_id,user)
+    if not is_developer(user["id"]) and actor.status!=ChatMemberStatus.OWNER and not admin_permission(payload.chat_id,user["id"],"command:info",True):
+        raise HTTPException(403,"The owner has disabled member lookup for you.")
+    try:
+        async with Bot(BOT_TOKEN) as telegram_bot:
+            return await member_info(telegram_bot,DATABASE_PATH,payload.chat_id,payload.query)
+    except ValueError as error:
+        raise HTTPException(400,str(error)) from error
+    except TelegramError as error:
+        raise HTTPException(400,"Telegram could not find or verify this member.") from error
+
+
 class DeveloperPermission(GroupPayload):
     target_id: StrictInt
     capability: str
