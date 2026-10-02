@@ -6034,8 +6034,58 @@ async def subscription_guard(update, context):
         raise ApplicationHandlerStop
 
 
+def countdown_panel(account, now=None):
+    now = int(time.time()) if now is None else int(now)
+    remaining = max(0,account['expires']-now)
+    minutes = (remaining+59)//60
+    days, minutes = divmod(minutes,1440)
+    hours, minutes = divmod(minutes,60)
+    time_left = ' · '.join(text for amount,text in [(days,f'{days}d'),(hours,f'{hours}h'),(minutes,f'{minutes}m')] if amount) or 'Less than a minute'
+    total = max(1,account['expires']-account['started'])
+    segments = min(10,max(0,(remaining*10+total-1)//total))
+    progress = '🟪'*segments+'⬜'*(10-segments)
+    trial = account['plan'] == 'trial'
+    title = '🎁 YOUR GC TRIAL' if trial else '⏳ YOUR GC MEMBERSHIP'
+    if account['urgent']:
+        title = '⏰ FINAL 5 MINUTES · GC TRIAL' if trial else '⏰ RENEWAL COUNTDOWN · GC'
+    message = f'<b>{title}</b>\n━━━━━━━━━━━━━━━━\n\n<b>{"Trial" if trial else account["plan"].title()} access</b>\n⏱ <b>{time_left} remaining</b>\n{progress}\n\n'
+    if trial:
+        message += 'You’re exploring the bot on a <b>free trial</b>. Keep your community’s tools running by choosing the plan that fits your group.\n\n🌱 <b>Hobby</b> · moderation &amp; basic dashboard\n⭐ <b>250</b> / 30 days\n\n🚀 <b>Plus</b> · claims, referrals &amp; rankings\n⭐ <b>500</b> / 30 days\n\n👑 <b>Pro</b> · advanced reviews &amp; 2 groups\n⭐ <b>1,500</b> / 30 days\n\n'
+        if account['urgent']:
+            message += '<b>Your trial ends in five minutes or less.</b> Choose a plan before it ends to avoid a pause in group access.\n\n'
+    else:
+        plan = account['plan']
+        message += f'Keep your group connected with <b>{plan.title()}</b>.\n⭐ <b>{subscriptions.price(plan,1):,}</b> / 30 days\n⭐ <b>{subscriptions.price(plan,6):,}</b> / 6 months\n\n'
+        if account['urgent']:
+            message += '<b>Renew before expiry to keep your group’s tools available.</b> Your group records are retained if access pauses.\n\n'
+        if plan == 'hobby':
+            message += '🚀 <b>Ready for Plus?</b> Add daily claims, streaks, referrals and activity rankings.\n⭐ <b>500</b> / 30 days · ⭐ <b>2,950</b> / 6 months\n\n👑 Pro adds advanced reviews and <b>2 groups</b>.\n⭐ <b>1,500</b> / 30 days · ⭐ <b>8,950</b> / 6 months\n\n'
+        elif plan == 'plus':
+            message += '👑 <b>Grow with Pro</b> Manage two groups, explore referral sequences and use advanced account-evidence reviews and admin controls.\n⭐ <b>1,500</b> / 30 days · ⭐ <b>8,950</b> / 6 months\n\n'
+        else:
+            message += '👑 <b>You already have our highest plan.</b> Renew Pro to keep advanced tools and two-group access.\n\n'
+        message += '✨ Renewals and upgrades keep your remaining paid days.\n\n'
+    return message+'💫 Save ⭐ <b>50</b> with a six-month plan.\nPrepaid access · No automatic renewal\n\n👇 Open /plans to continue\n/stopreminders — stop promotional countdowns'
+
+
+async def send_countdown_panels(bot):
+    for account in subscriptions.countdown_due():
+        if not subscriptions.claim_countdown(account):
+            continue
+        try:
+            await bot.send_message(account['user_id'], countdown_panel(account), parse_mode='HTML', reply_markup=plans_keyboard())
+            subscriptions.reminder_sent(account['user_id'])
+        except Forbidden:
+            subscriptions.reminders(account['user_id'],False)
+        except TelegramError:
+            subscriptions.retry_countdown(account)
+            logger.warning('Countdown delivery will retry for %s',account['user_id'])
+        await asyncio.sleep(.1)
+
+
 async def subscription_reminder_loop(bot):
     while True:
+        await send_countdown_panels(bot)
         for account in subscriptions.expired_accounts():
             subscriptions.expiry_notified(account['user_id'], account['expires'])
             if subscriptions.status(account['user_id'])['active']:

@@ -28,6 +28,8 @@ def db():
         CREATE TABLE IF NOT EXISTS customer_groups(chat_id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS star_orders(payload TEXT PRIMARY KEY,user_id INTEGER NOT NULL,plan TEXT NOT NULL,months INTEGER NOT NULL,amount INTEGER NOT NULL,created INTEGER NOT NULL,charge TEXT UNIQUE,paid INTEGER NOT NULL DEFAULT 0);
         CREATE TABLE IF NOT EXISTS customer_expiry_notices(user_id INTEGER PRIMARY KEY,expires INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS countdown_cycles(user_id INTEGER PRIMARY KEY,started INTEGER NOT NULL,months INTEGER NOT NULL,expires INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS countdown_deliveries(user_id INTEGER NOT NULL,expires INTEGER NOT NULL,slot TEXT NOT NULL,sent_at INTEGER NOT NULL,PRIMARY KEY(user_id,expires,slot));
         ''')
         yield con
 
@@ -97,6 +99,7 @@ def fulfil(payload, user_id, currency, amount, charge):
         base = max(now, old['expires']) if old and old['plan'] in PLANS else now
         con.execute('INSERT INTO customer_access(user_id,plan,expires) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET plan=excluded.plan,expires=excluded.expires', (user_id,row['plan'],base+row['months']*30*86400))
         con.execute('UPDATE star_orders SET paid=1,charge=? WHERE payload=?', (charge,payload))
+        con.execute('INSERT INTO countdown_cycles VALUES(?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET started=excluded.started,months=excluded.months,expires=excluded.expires', (user_id,now,row['months'],base+row['months']*30*86400))
     return True
 
 def attach(user_id, chat_id, trial=False):
@@ -109,6 +112,7 @@ def attach(user_id, chat_id, trial=False):
             if row and (row['trial_used'] or row['expires'] > time.time()):
                 raise ValueError('Your trial has already been used or a plan is active.')
             con.execute("INSERT INTO customer_access(user_id,plan,expires,trial_used) VALUES(?,'trial',?,1) ON CONFLICT(user_id) DO UPDATE SET plan='trial',expires=excluded.expires,trial_used=1", (user_id,int(time.time())+3600))
+            con.execute('INSERT INTO countdown_cycles VALUES(?,?,0,?) ON CONFLICT(user_id) DO UPDATE SET started=excluded.started,months=0,expires=excluded.expires', (user_id,int(time.time()),int(time.time())+3600))
             row = con.execute('SELECT * FROM customer_access WHERE user_id=?', (user_id,)).fetchone()
         if not row or row['expires'] <= time.time():
             raise ValueError('Choose a paid plan or start your one-hour trial.')
@@ -129,7 +133,7 @@ def reminders(user_id, enabled):
 def reminder_recipients():
     now = int(time.time())
     with db() as con:
-        return [dict(r) for r in con.execute("SELECT * FROM customer_access WHERE reminders=1 AND last_reminder<? AND (plan IS NULL OR plan!='pro' OR expires<=?)", (now-86400,now))]
+        return [dict(r) for r in con.execute("SELECT * FROM customer_access WHERE reminders=1 AND last_reminder<? AND (plan IS NULL OR plan!='pro' OR expires<=?) AND (plan!='trial' OR expires<=? OR plan IS NULL)", (now-86400,now,now))]
 
 def reminder_sent(user_id):
     with db() as con:
@@ -142,6 +146,55 @@ def expired_accounts():
 def expiry_notified(user_id, expires):
     with db() as con:
         con.execute('INSERT INTO customer_expiry_notices VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET expires=excluded.expires', (user_id,expires))
+
+def countdown_due(now=None):
+    """Return only the latest due panel, never a backlog after downtime."""
+    now = int(time.time()) if now is None else int(now)
+    with db() as con:
+        accounts = [dict(r) for r in con.execute('SELECT * FROM customer_access WHERE reminders=1 AND expires>?', (now,))]
+        due = []
+        for account in accounts:
+            cycle = con.execute('SELECT * FROM countdown_cycles WHERE user_id=? AND expires=?', (account['user_id'],account['expires'])).fetchone()
+            if not cycle:
+                order = con.execute('SELECT months,created FROM star_orders WHERE user_id=? AND paid=1 ORDER BY created DESC,rowid DESC LIMIT 1', (account['user_id'],)).fetchone()
+                months = 0 if account['plan'] == 'trial' else order['months'] if order else 1
+                started = account['expires']-3600 if months == 0 else order['created'] if order else account['expires']-months*30*86400
+                con.execute('INSERT INTO countdown_cycles VALUES(?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET started=excluded.started,months=excluded.months,expires=excluded.expires', (account['user_id'],started,months,account['expires']))
+                cycle = {'started':started,'months':months}
+            left = account['expires']-now
+            elapsed = max(0,now-cycle['started'])
+            slot = None
+            urgent = False
+            if account['plan'] == 'trial':
+                if left <= 300:
+                    slot,urgent = 'trial-final-5',True
+                elif elapsed >= 900:
+                    slot = 'trial-quarter-'+str(min(3,elapsed//900))
+            else:
+                closing_days = 3 if cycle['months'] == 6 else 2
+                if left <= closing_days*86400:
+                    slot,urgent = 'final-day-'+str((left+86399)//86400),True
+                else:
+                    interval = 30*86400 if cycle['months'] == 6 else 7*86400
+                    if elapsed >= interval:
+                        slot = 'period-'+str(elapsed//interval)
+            if slot and not con.execute('SELECT 1 FROM countdown_deliveries WHERE user_id=? AND expires=? AND slot=?', (account['user_id'],account['expires'],slot)).fetchone():
+                due.append({**account,'started':cycle['started'],'months':cycle['months'],'slot':slot,'urgent':urgent})
+        return due
+
+def claim_countdown(account):
+    """Atomically deduplicate concurrent/restarted reminder workers."""
+    with db() as con:
+        con.execute('BEGIN IMMEDIATE')
+        current = con.execute('SELECT expires,reminders FROM customer_access WHERE user_id=?', (account['user_id'],)).fetchone()
+        if not current or not current['reminders'] or current['expires'] != account['expires'] or current['expires'] <= time.time():
+            return False
+        result = con.execute('INSERT OR IGNORE INTO countdown_deliveries VALUES(?,?,?,?)', (account['user_id'],account['expires'],account['slot'],int(time.time())))
+        return result.rowcount == 1
+
+def retry_countdown(account):
+    with db() as con:
+        con.execute('DELETE FROM countdown_deliveries WHERE user_id=? AND expires=? AND slot=?', (account['user_id'],account['expires'],account['slot']))
 
 def feature(chat_id, name):
     plan = group_plan(chat_id)
