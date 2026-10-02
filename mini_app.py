@@ -86,6 +86,112 @@ class CashoutPayload(GroupPayload):
     confirmation_token: str
 
 
+class StaffAction(GroupPayload):
+    command: str
+    target_id: StrictInt
+    amount: StrictInt = 0
+    reason: str = "Warning issued by a group administrator."
+
+
+async def require_staff(chat_id, user):
+    member = await require_group_member(chat_id, user)
+    if member.status not in ADMIN_STATUSES:
+        raise HTTPException(403, "Only group administrators and the owner can access staff tools.")
+    return member
+
+
+@app.post("/api/staff")
+async def staff_dashboard(payload: GroupPayload):
+    import bot as moderation
+    user = authenticated_user(payload.init_data)
+    actor = await require_staff(payload.chat_id, user)
+    owner = actor.status == ChatMemberStatus.OWNER
+    commands = moderation.OWNER_MENU_COMMANDS
+    # Include explicitly delegated owner commands, excluding owner-exclusive controls.
+    allowed = [command for command in commands if owner or (
+        command.command not in moderation.NON_DELEGATABLE_OWNER_COMMANDS
+        and admin_permission(payload.chat_id, user["id"], "command:" + command.command, command.command not in moderation.OWNER_CAPABILITIES))]
+    with sqlite3.connect(DATABASE_PATH) as database:
+        database.row_factory = sqlite3.Row
+        referrals = [dict(row) for row in database.execute(
+            "SELECT r.*, s.display_name AS invited_name, s.username AS invited_username FROM referrals r "
+            "LEFT JOIN member_stats s ON s.chat_id=r.chat_id AND s.user_id=r.referee_id "
+            "WHERE r.chat_id=? ORDER BY r.referrer_id, r.created_at DESC", (payload.chat_id,))]
+        for record in referrals:
+            record["claims"] = database.execute("SELECT COUNT(*) FROM daily_claims WHERE chat_id=? AND user_id=? AND claimed_on>=date(?,'unixepoch')", (payload.chat_id, record["referee_id"], record["created_at"])).fetchone()[0]
+            record["messages"] = database.execute("SELECT COALESCE(SUM(message_count),0) FROM member_message_days WHERE chat_id=? AND user_id=? AND activity_date>=date(?,'unixepoch')", (payload.chat_id, record["referee_id"], record["created_at"])).fetchone()[0]
+    if not owner:
+        admin_menu_names = {c.command for c in moderation.ADMIN_MENU_COMMANDS}
+        allowed = [c for c in allowed if c.command not in admin_menu_names or moderation.command_visibility_enabled(payload.chat_id, "admin", c.command)]
+    return {"role": "owner" if owner else "admin", "commands": [{"name": c.command, "description": c.description, "in_app": c.command in {"warn", "unwarn", "mute", "unmute", "ban", "unban", "setbal", "grant"}} for c in allowed], "referrals": referrals}
+
+
+@app.post("/api/staff/action")
+async def staff_action(payload: StaffAction):
+    import bot as moderation
+    from types import SimpleNamespace
+    from datetime import datetime, timedelta, timezone
+    from telegram import ChatPermissions
+    user = authenticated_user(payload.init_data)
+    actor = await require_staff(payload.chat_id, user)
+    command = payload.command
+    if command not in {"warn", "unwarn", "mute", "unmute", "ban", "unban", "setbal", "grant"}:
+        raise HTTPException(400, "Use this command through Telegram with the required reply or controls.")
+    if actor.status != ChatMemberStatus.OWNER and (
+        command in moderation.NON_DELEGATABLE_OWNER_COMMANDS or not admin_permission(
+            payload.chat_id, user["id"], "command:" + command, command not in moderation.OWNER_CAPABILITIES)):
+        raise HTTPException(403, "The owner has not permitted this command for you.")
+    if payload.target_id <= 0:
+        raise HTTPException(400, "Enter a valid member ID.")
+    async with Bot(BOT_TOKEN) as telegram_bot:
+        target = await telegram_bot.get_chat_member(payload.chat_id, payload.target_id)
+        if target.user.is_bot:
+            raise HTTPException(400, "Select a member, not a bot.")
+        if command in {"warn", "mute", "ban"} and target.status in ADMIN_STATUSES:
+            raise HTTPException(403, "Group staff cannot be warned, muted or banned.")
+        if command in {"warn", "mute", "ban", "grant", "setbal"} and target.status in {ChatMemberStatus.LEFT, ChatMemberStatus.BANNED}:
+            raise HTTPException(400, "This member is not currently in the group.")
+        if command == "warn":
+            if not 1 <= len(payload.reason.strip()) <= 500:
+                raise HTTPException(400, "Enter a reason of 1–500 characters.")
+            warning = moderation.create_warning(payload.chat_id, target.user.id, user["id"], payload.reason.strip())
+            escalation = await moderation.apply_warning_escalation(payload.chat_id, target.user, moderation.active_warning_count(payload.chat_id, target.user.id), SimpleNamespace(bot=telegram_bot), warning_created=warning is not None)
+            result = f"Warning recorded. Active warnings: {moderation.active_warning_count(payload.chat_id, target.user.id)}/3. {escalation}"
+        elif command == "unwarn":
+            moderation.clear_member_warnings(payload.chat_id, target.user.id)
+            result = "Active warnings reset to zero. An existing mute retains its expiry."
+        elif command == "mute":
+            if not 1 <= payload.amount <= 43200:
+                raise HTTPException(400, "Mute duration must be 1–43,200 minutes.")
+            await telegram_bot.restrict_chat_member(payload.chat_id, target.user.id, ChatPermissions(can_send_messages=False), until_date=datetime.now(timezone.utc)+timedelta(minutes=payload.amount))
+            result = f"Member muted for {payload.amount} minutes."
+        elif command == "unmute":
+            chat = await telegram_bot.get_chat(payload.chat_id)
+            await telegram_bot.restrict_chat_member(payload.chat_id, target.user.id, chat.permissions or ChatPermissions.all_permissions())
+            result = "Member unmuted."
+        elif command == "ban":
+            await telegram_bot.ban_chat_member(payload.chat_id, target.user.id, revoke_messages=True)
+            moderation.remember_banned_member(payload.chat_id, target.user)
+            result = "Member permanently banned until unban."
+        elif command == "unban":
+            await telegram_bot.unban_chat_member(payload.chat_id, target.user.id, only_if_banned=True)
+            result = "Member unbanned. They can rejoin the group."
+        elif command == "setbal":
+            if not 0 <= payload.amount <= 2**63-1:
+                raise HTTPException(400, "Enter a non-negative whole coin amount.")
+            moderation.set_member_coin_balance(payload.chat_id, target.user.id, payload.amount, target.user.full_name, target.user.username)
+            result = "Member balance assigned privately."
+        else:
+            if target.status in ADMIN_STATUSES and not admin_permission(payload.chat_id, target.user.id, "benefit:grants"):
+                raise HTTPException(403, "This staff member cannot receive granted coins.")
+            try:
+                transfer_points(payload.chat_id, target.user.id, target.user.full_name, target.user.username, payload.amount, user["id"])
+            except ValueError as error:
+                raise HTTPException(400, str(error)) from error
+            result = "Coins granted."
+    return {"message": result}
+
+
 def authenticated_user(init_data: str) -> dict:
     """Verify Telegram WebApp initData before trusting its user or chat fields."""
     pairs = dict(parse_qsl(init_data, keep_blank_values=True))
@@ -198,6 +304,7 @@ async def dashboard_data(chat_id: int, user: dict) -> dict:
     return {
         "group": {"id": chat_id, "title": title},
         "is_admin": member.status in ADMIN_STATUSES,
+        "is_owner": member.status == ChatMemberStatus.OWNER,
         "can_grant": member.status == ChatMemberStatus.OWNER or (
             member.status == ChatMemberStatus.ADMINISTRATOR and admin_permission(chat_id, user["id"], "command:grant")),
         "can_claim": (member.status not in ADMIN_STATUSES or admin_permission(chat_id, user["id"], "benefit:claims")) and (
