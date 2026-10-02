@@ -157,6 +157,8 @@ async def developer_permission(payload: DeveloperPermission):
     user = authenticated_user(payload.init_data)
     if not is_developer(user["id"]):
         raise HTTPException(403, "Developer access only.")
+    if is_developer(payload.target_id):
+        raise HTTPException(403, "Developer-managed access cannot be changed here.")
     await require_group_member(payload.chat_id, user)
     async with Bot(BOT_TOKEN) as bot:
         target = await bot.get_chat_member(payload.chat_id, payload.target_id)
@@ -175,6 +177,41 @@ async def require_staff(chat_id, user):
     if member.status not in ADMIN_STATUSES and not is_developer(user["id"]):
         raise HTTPException(403, "Only group administrators and the owner can access staff tools.")
     return member
+
+
+@app.post("/api/staff/access")
+async def staff_access(payload: GroupPayload):
+    import bot as moderation
+    user=authenticated_user(payload.init_data)
+    actor=await require_staff(payload.chat_id,user)
+    can_edit=is_developer(user["id"]) or actor.status==ChatMemberStatus.OWNER
+    capabilities=[("command:"+name,"/"+name) for name in moderation.PERMISSION_COMMANDS]+[("benefit:"+key,label) for key,label in moderation.BENEFIT_OPTIONS]
+    async with Bot(BOT_TOKEN) as telegram_bot:
+        admins=await telegram_bot.get_chat_administrators(payload.chat_id)
+    return {"can_edit":can_edit,"admins":[{"id":entry.user.id,"name":entry.user.full_name,"role":entry.status,"developer":is_developer(entry.user.id),"permissions":{key:admin_permission(payload.chat_id,entry.user.id,key,key.startswith("command:") and key.split(":",1)[1] not in moderation.OWNER_CAPABILITIES) for key,_ in capabilities}} for entry in admins if not entry.user.is_bot],"capabilities":[{"key":key,"label":label} for key,label in capabilities]}
+
+
+@app.post("/api/staff/access/permission")
+async def staff_access_permission(payload: DeveloperPermission):
+    import bot as moderation
+    user=authenticated_user(payload.init_data)
+    actor=await require_staff(payload.chat_id,user)
+    if not is_developer(user["id"]) and actor.status!=ChatMemberStatus.OWNER:
+        raise HTTPException(403,"Only the owner or developer can change admin permissions.")
+    if is_developer(payload.target_id):
+        raise HTTPException(403,"Developer-managed access cannot be changed here.")
+    async with Bot(BOT_TOKEN) as telegram_bot:
+        target=await telegram_bot.get_chat_member(payload.chat_id,payload.target_id)
+        if target.status not in ADMIN_STATUSES or target.user.is_bot:
+            raise HTTPException(400,"Select a current admin or owner.")
+        if target.status==ChatMemberStatus.OWNER and payload.capability.startswith("command:"):
+            raise HTTPException(403,"The group owner's inherent command access cannot be changed here.")
+        try:
+            moderation.save_permission(payload.chat_id,payload.target_id,payload.capability,payload.enabled,user["id"])
+        except ValueError as error:
+            raise HTTPException(400,str(error)) from error
+        await moderation.sync_admin_permission_menu(telegram_bot,payload.chat_id,target)
+    return {"message":"Permission saved."}
 
 
 @app.post("/api/staff")
