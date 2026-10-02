@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0b1020" />
+    <title>Group Pulse</title>
+    <link rel="stylesheet" href="/assets/styles.css" />
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  </head>
+  <body>
+    <div class="ambient ambient-one"></div>
+    <div class="ambient ambient-two"></div>
+    <main class="app-shell">
+      <header class="topbar">
+        <div class="brand-mark">✦</div>
+        <div>
+          <p class="eyebrow">GROUP PULSE</p>
+          <h1 id="group-title">Loading your groups…</h1>
+        </div>
+        <span id="role-badge" class="role-badge">MEMBER</span>
+      </header>
+
+      <section id="welcome" class="welcome-card">
+        <div>
+          <p class="eyebrow">YOUR COMMUNITY</p>
+          <h2 id="welcome-name">Welcome</h2>
+        </div>
+        <select id="group-select" aria-label="Choose group"></select>
+      </section>
+
+      <section class="stat-grid">
+        <article class="stat-card highlight">
+          <span class="stat-icon"><img class="currency-coin" src="/assets/ban-coin.svg" alt="BAN coin" /></span>
+          <p>MY BALANCE</p>
+          <strong id="my-points">—</strong>
+        </article>
+        <article class="stat-card">
+          <span class="stat-icon">◌</span>
+          <p>MESSAGES</p>
+          <strong id="my-messages">—</strong>
+        </article>
+        <article class="stat-card">
+          <span class="stat-icon">◈</span>
+          <p>WAGERED</p>
+          <strong id="my-wagered">—</strong>
+        </article>
+      </section>
+
+      <button id="daily-button" class="daily-button" type="button">
+        <span>🎁</span><span>Claim daily reward</span><b id="daily-reward">+20</b>
+      </button>
+
+      <nav class="tab-bar" aria-label="Rankings">
+        <button class="tab active" data-tab="points" type="button">Rich list</button>
+        <button class="tab" data-tab="chatters" type="button">Chatters</button>
+        <button class="tab" data-tab="gamblers" type="button">Gamblers</button>
+      </nav>
+
+      <section class="leaderboard-card">
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">THIS GROUP</p>
+            <h2 id="leaderboard-title">Rich list</h2>
+          </div>
+          <span class="season-tag">LIVE</span>
+        </div>
+        <ol id="leaderboard" class="leaderboard"></ol>
+      </section>
+
+      <section id="admin-panel" class="admin-card" hidden>
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">ADMIN TOOLS</p>
+            <h2>Grant <img class="currency-coin" src="/assets/ban-coin.svg" alt="BAN coin" /></h2>
+          </div>
+          <span class="lock">⌁</span>
+        </div>
+        <p>Reward any participating member using their Telegram user ID.</p>
+        <form id="transfer-form">
+          <label>
+            Member user ID
+            <input id="recipient-id" inputmode="numeric" min="1" placeholder="e.g. 123456789" required />
+          </label>
+          <label>
+            Amount to grant
+            <input id="transfer-amount" inputmode="numeric" min="1" placeholder="e.g. 250" required />
+          </label>
+          <button class="grant-button" type="submit">Grant <img class="currency-coin" src="/assets/ban-coin.svg" alt="BAN coin" /></button>
+        </form>
+        <p class="hint">Tip: reply to a member in the group and use <code>/give 250</code> when you do not know their ID.</p>
+      </section>
+
+      <p id="empty-state" class="empty-state" hidden></p>
+    </main>
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+    <script src="/assets/app.js"></script>
+  </body>
+</html>
