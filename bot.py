@@ -2015,6 +2015,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "Tap Open Mini App below to begin. Group administrators, the owner and the developer see their permitted controls after signing in.",
         reply_markup=private_app_keyboard(),
     )
+    await plans_command(update, context)
 
 
 def private_app_keyboard():
@@ -5955,7 +5956,15 @@ async def plans_command(update, context):
         await update.effective_message.reply_text('Choose your plan privately.', reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton('Open Plans', url=f'https://t.me/{context.bot.username}?start=plans')]]))
         return
     subscriptions.reminders(update.effective_user.id, subscriptions.status(update.effective_user.id)['reminders'])
-    await update.effective_message.reply_text('GC Plans: Hobby 250 Stars, Plus 500 Stars, Pro 1,500 Stars per 30 days. Six-month plans save 50 Stars. Start a one-hour trial or purchase prepaid access. Use /stopreminders to stop daily upgrade suggestions.', reply_markup=plans_keyboard())
+    await update.effective_message.reply_text(
+        '✨ <b>GC PLANS</b>\nYour community. Your tools. Your choice.\n\n'
+        '<b>🌱 Hobby · 1 group</b>\nModeration &amp; basic dashboard\n⭐ <b>250</b> / 30 days · ⭐ <b>1,450</b> / 6 months\n\n'
+        '<b>🚀 Plus · 1 group</b>\nHobby + claims, referrals &amp; rankings\n⭐ <b>500</b> / 30 days · ⭐ <b>2,950</b> / 6 months\n\n'
+        '<b>👑 Pro · 2 groups</b>\nPlus + advanced reviews &amp; admin controls\n⭐ <b>1,500</b> / 30 days · ⭐ <b>8,950</b> / 6 months\n\n'
+        '🎁 <b>Try it free for 1 hour</b>\nExplore all customer-facing Pro tools in one group.\n\n'
+        '💫 Save ⭐ <b>50</b> on every six-month purchase.\nPrepaid access · No automatic renewal\n\n'
+        '👇 Choose a plan or start your trial below.\n/stopreminders — stop daily upgrade suggestions',
+        parse_mode='HTML', reply_markup=plans_keyboard())
 
 
 async def stop_reminders_command(update, context):
@@ -6031,13 +6040,13 @@ async def subscription_reminder_loop(bot):
             user_id = account['user_id']
             subscriptions.reminder_sent(user_id)
             if account['expires'] > time.time() and account['plan'] == 'plus':
-                advertisement = 'Upgrade to Pro for two groups, detailed referral sequences, sensitive account-evidence reviews and advanced administrator controls. Pro costs 1,500 Stars for 30 days or 8,950 for 180 days. Your remaining paid days are kept when you upgrade.'
+                advertisement = '👑 <b>TAKE YOUR GROUP TO PRO</b>\n\nManage <b>2 groups</b>, explore referral sequences and review account evidence with advanced admin controls.\n\n⭐ <b>1,500</b> / 30 days\n⭐ <b>8,950</b> / 6 months · Save ⭐ <b>50</b>\n\n✨ Your remaining paid days are kept when you upgrade.'
             elif account['expires'] > time.time() and account['plan'] == 'hobby':
-                advertisement = 'Add community rewards with Plus: claims, streaks, referrals and activity rankings for 500 Stars per 30 days. Pro adds advanced review tools and two groups for 1,500. Six-month plans save 50 Stars, and upgrades keep remaining paid days.'
+                advertisement = '🚀 <b>UNLOCK MORE WITH PLUS</b>\n\nAdd daily claims, streaks, referrals and activity rankings to your group.\n⭐ <b>500</b> / 30 days · ⭐ <b>2,950</b> / 6 months\n\n👑 <b>Need even more?</b>\nPro adds advanced reviews and <b>2 groups</b>.\n⭐ <b>1,500</b> / 30 days · ⭐ <b>8,950</b> / 6 months\n\n💫 Six-month plans save ⭐ <b>50</b>. Upgrades keep your remaining paid days.'
             else:
-                advertisement = 'Continue with GC: Hobby offers moderation (250 Stars/month); Plus adds claims, referrals and rankings (500); Pro adds advanced review tools and two groups (1,500). Six-month plans save 50 Stars.'
+                advertisement = '✨ <b>BUILD A BETTER COMMUNITY WITH GC</b>\n\n🌱 <b>Hobby</b> — moderation &amp; basic dashboard\n⭐ <b>250</b> / 30 days · 1 group\n\n🚀 <b>Plus</b> — claims, referrals &amp; rankings\n⭐ <b>500</b> / 30 days · 1 group\n\n👑 <b>Pro</b> — advanced reviews &amp; admin controls\n⭐ <b>1,500</b> / 30 days · 2 groups\n\n💫 Choose six months and save ⭐ <b>50</b>.'
             try:
-                await bot.send_message(user_id, advertisement+' Open /plans, or /stopreminders to stop these daily suggestions.', reply_markup=plans_keyboard())
+                await bot.send_message(user_id, advertisement+'\n\n👇 Explore /plans\n/stopreminders — stop daily suggestions', parse_mode='HTML', reply_markup=plans_keyboard())
                 subscriptions.reminder_sent(user_id)
             except Forbidden:
                 subscriptions.reminders(user_id, False)
