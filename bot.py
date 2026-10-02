@@ -21,6 +21,7 @@ from ai import remember_message, review_member_report, review_message, summarize
 from cards import chatters_comparison_card, details_card, leaderboard_card, leadership_card, podium_card, profile_card, streak_card, top_chatters_card
 from developer_access import is_developer, developer_id
 from member_info import member_info, record_join
+from blocked_terms import add_term, match_term, first_notice
 from currency import CurrencyBot
 from supporters import verified_supporter, mark_ranking_supporters, supporter_verification
 from economy import pending_referrer, qualify_referral_record, daily_reward_amount, ranking_exclusion_sql
@@ -4322,6 +4323,48 @@ async def clear_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         raise
 
 
+async def blockaz_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not await require_admin(update, context):
+        return
+    term = command_argument(context)
+    try:
+        added = add_term(DB_PATH, update.effective_chat.id, term, update.effective_user.id)
+    except ValueError as error:
+        await update.effective_message.reply_text(str(error))
+        return
+    await update.effective_message.reply_text(
+        ("Banned word/phrase added: " if added else "Already blocked: ") + term +
+        "\nFirst use: message deletion and notice. Further uses: recorded warnings. Three warnings trigger a 24-hour mute."
+    )
+
+
+async def enforce_blockaz(message, chat_id, user, context):
+    term = match_term(DB_PATH, chat_id, message.text or message.caption or "")
+    if not term:
+        return False
+    try:
+        await message.delete()
+    except TelegramError:
+        logger.warning("Could not delete /blockaz message in %s; check Delete messages permission", chat_id)
+        return True
+    record_participation(chat_id, user.id, user.full_name, user.username, countable=False)
+    if first_notice(DB_PATH, chat_id, user.id):
+        text = (f"{user.mention_html()}, your message was deleted because you used banned words. "
+                "This is your first notice. Next time a warning will be recorded; three warnings trigger a 24-hour mute.")
+    else:
+        warning_id = create_warning(chat_id, user.id, 0, "Repeated banned word/phrase: " + term)
+        count = active_warning_count(chat_id, user.id)
+        escalation = await apply_warning_escalation(chat_id, user, count, context, warning_created=warning_id is not None)
+        count = active_warning_count(chat_id, user.id)
+        text = (f"{user.mention_html()}, your message was deleted for banned words and {warning_record_notice(warning_id)}. "
+                f"Active warnings: {count}/3. {escape(escalation)}")
+    try:
+        await context.bot.send_message(chat_id, text, parse_mode="HTML")
+    except TelegramError:
+        logger.warning("Could not announce /blockaz notice in %s", chat_id)
+    return True
+
+
 async def addword(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not await require_admin(update, context):
         return
@@ -5144,6 +5187,8 @@ async def moderate_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         record_participation(chat.id, user.id, user.full_name, user.username, countable=False)
         await enforce_low_value_spam(message, chat.id, user, "emoji-only message", context)
         return
+    if not message_from_admin and await enforce_blockaz(message, chat.id, user, context):
+        return
     if filter_enabled(chat.id) and not message_from_admin:
         matched_word = match_blocked_word(text, blocked_words(chat.id))
         if matched_word:
@@ -5317,6 +5362,7 @@ MEMBER_MENU_COMMANDS = [
 ]
 
 ADMIN_MENU_COMMANDS = MEMBER_MENU_COMMANDS + [
+    BotCommand("blockaz", "Block a word or phrase with notice then warnings"),
     BotCommand("info", "Look up a member by reply, username or ID"),
     BotCommand("warn", "Warn a replied member; optional reason"),
     BotCommand("unwarn", "Clear all warnings for a replied member"),
@@ -5959,6 +6005,7 @@ def main() -> None:
     app.add_handler(CommandHandler("ban", ban))
     app.add_handler(CommandHandler("warn", warn_command))
     app.add_handler(CommandHandler("info", info_command))
+    app.add_handler(CommandHandler("blockaz", blockaz_command))
     app.add_handler(CommandHandler("unwarn", unwarn_command))
     app.add_handler(CommandHandler("mute", mute))
     app.add_handler(CommandHandler("unmute", unmute))
