@@ -22,6 +22,7 @@ from cards import chatters_comparison_card, details_card, leaderboard_card, lead
 from developer_access import is_developer, developer_id
 from member_info import member_info, record_join
 from blocked_terms import add_term, match_term, first_notice
+import subscriptions
 from currency import CurrencyBot
 from supporters import verified_supporter, mark_ranking_supporters, supporter_verification
 from economy import pending_referrer, qualify_referral_record, daily_reward_amount, ranking_exclusion_sql
@@ -76,6 +77,7 @@ from telegram.ext import (
     CommandHandler,
     ContextTypes,
     MessageHandler,
+    PreCheckoutQueryHandler,
     filters,
 )
 
@@ -236,7 +238,7 @@ def approved_group_ids() -> set[int]:
 
 def is_approved_group(chat_id: int) -> bool:
     """Deny groups by default; only exact immutable Telegram chat IDs are trusted."""
-    return chat_id in approved_group_ids()
+    return chat_id in approved_group_ids() or subscriptions.group_plan(chat_id) is not None
 
 
 def owner_contact() -> str | None:
@@ -267,19 +269,12 @@ async def send_unapproved_group_notice(chat, context: ContextTypes.DEFAULT_TYPE)
     now = time.monotonic()
     if now - unapproved_group_notices.get(chat.id, 0) < UNAPPROVED_NOTICE_COOLDOWN_SECONDS:
         return
-    contact = owner_contact()
-    if contact:
-        message = (
-            "This bot is private and has not been approved for this group.\n\n"
-            f"To request access, contact the owner: {contact}"
-        )
-    else:
-        message = (
-            "This bot is private and has not been approved for this group.\n\n"
-            "Ask a group administrator to contact the bot owner for access."
-        )
+    message = ('This group needs an active plan. The group owner can start a one-hour trial or choose Hobby, Plus or Pro.\n\n'
+               f'Group ID: {chat.id}\nOpen Plans privately, then attach this group. Cashout rewards are funded by your group owner.')
+    username = context.bot.username
+    markup = InlineKeyboardMarkup([[InlineKeyboardButton('Choose a plan / Free trial', url=f'https://t.me/{username}?start=plans')]])
     try:
-        await context.bot.send_message(chat.id, message)
+        await context.bot.send_message(chat.id, message, reply_markup=markup)
         unapproved_group_notices[chat.id] = now
     except TelegramError:
         logger.warning("Could not post an unapproved-group access notice in chat %s", chat.id)
@@ -1813,6 +1808,8 @@ async def is_admin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
 
 
 async def is_reward_eligible_user(chat_id, user_id, context, benefit="grants"):
+    if subscriptions.group_plan(chat_id) == 'hobby':
+        return False
     try:
         member = await context.bot.get_chat_member(chat_id, user_id)
     except TelegramError:
@@ -1894,7 +1891,7 @@ async def private_chat_guard(update: Update, context: ContextTypes.DEFAULT_TYPE)
     message = update.effective_message
     if not chat or chat.type != ChatType.PRIVATE or not user:
         return
-    if message and (message.text or "").split(" ", 1)[0].split("@", 1)[0].lower() in {"/start", "/app"}:
+    if message and (getattr(message, 'successful_payment', None) or (message.text or "").split(" ", 1)[0].split("@", 1)[0].lower() in {"/start", "/app", "/plans", "/paysupport", "/stopreminders"}):
         return
     if cashout_ui().allows_private_message(update, context):
         return
@@ -1984,10 +1981,16 @@ async def reply_with_card(update: Update, image, reply_markup=None) -> None:
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.effective_chat.type == ChatType.PRIVATE and context.args and context.args[0] == 'plans':
+        await plans_command(update, context)
+        return
     if await cashout_ui().start(update, context):
         return
     if is_group(update):
         ensure_group(update.effective_chat.id)
+        if not subscriptions.legacy(update.effective_chat.id):
+            await update.effective_message.reply_text('Welcome to your GC dashboard. Use /rules for this group’s rules, /app for your profile, and /guide for the tools included in your group plan. Coins and cashouts, when enabled, are managed and funded by this group’s owner.')
+            return
         await update.effective_message.reply_text(
             "You get 100 points coins just for joining. Here’s how it works:\n\n"
             "Before continuing, first use:\n"
@@ -2181,6 +2184,10 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
 async def guide_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not await require_group_command(update, "Use /guide in a group."):
+        return
+    if not subscriptions.legacy(update.effective_chat.id):
+        plan = subscriptions.group_plan(update.effective_chat.id)
+        await update.effective_message.reply_text(f'Your group plan: {plan}.\n/rules — group rules\n/app — member dashboard\n/info — staff member lookup\n/report — report a replied message\n/plans — plans and upgrades\nPlus and Pro also include /claim, /refer, /activity and rankings. Rewards are managed by this group’s owner; this bot does not guarantee earnings.')
         return
     message = (
         "Hey there 😊, I'm Banner from Ban Chat. Let me guide you through this group!\n\n"
@@ -5012,7 +5019,8 @@ async def track_referral_join(update, context):
     if not silent_return.startswith("return-"):
         mention = f"@{user.username}" if user.username else user.mention_html()
         try:
-            await context.bot.send_message(chat.id, f"Hi there 👋 {mention},welcome to ban command chat ,glad to have you here.First of all,hit /start to know what's going on here :)", parse_mode="HTML")
+            greeting = f"Hi there 👋 {mention}, welcome! Use /start to explore this group’s bot tools." if not subscriptions.legacy(chat.id) else f"Hi there 👋 {mention},welcome to ban command chat ,glad to have you here.First of all,hit /start to know what's going on here :)"
+            await context.bot.send_message(chat.id, greeting, parse_mode="HTML")
         except TelegramError:
             logger.warning("Could not welcome new member in %s", chat.id)
     if await is_reward_eligible_user(chat.id, user.id, context, "welcome"):
@@ -5244,7 +5252,7 @@ async def moderate_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         )
     if not message_from_admin or permission_enabled(chat.id, user.id, "benefit:activity", False):
         counted = record_participation(chat.id, user.id, user.full_name, user.username,
-                                       countable=has_countable_words(text) and text_spam_level(text) == TEXT_SPAM_NONE)
+                                       countable=subscriptions.feature(chat.id, 'economy') and has_countable_words(text) and text_spam_level(text) == TEXT_SPAM_NONE)
         if counted:
             await qualify_referral(chat.id, user.id, context)
 
@@ -5903,6 +5911,7 @@ async def start_bot_services(application: Application) -> None:
     application.bot_data["warning_reset_task"] = asyncio.create_task(daily_warning_reset_loop())
     await configure_command_menu(application)
     await configure_private_app(application.bot)
+    application.bot_data['subscription_reminders'] = asyncio.create_task(subscription_reminder_loop(application.bot))
 
 
 async def configure_private_app(bot):
@@ -5926,10 +5935,116 @@ async def configure_private_app(bot):
 
 
 async def stop_bot_services(application: Application) -> None:
+    reminder_task = application.bot_data.pop('subscription_reminders', None)
+    if reminder_task is not None:
+        reminder_task.cancel()
+        await asyncio.gather(reminder_task, return_exceptions=True)
     task = application.bot_data.pop("warning_reset_task", None)
     if task is not None:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+
+
+def plans_keyboard():
+    url = os.getenv('MINI_APP_URL', '').strip().rstrip('/') + '/plans'
+    return InlineKeyboardMarkup([[InlineKeyboardButton('Plans & one-hour trial', web_app=WebAppInfo(url=url))]])
+
+
+async def plans_command(update, context):
+    if is_group(update):
+        await update.effective_message.reply_text('Choose your plan privately.', reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton('Open Plans', url=f'https://t.me/{context.bot.username}?start=plans')]]))
+        return
+    subscriptions.reminders(update.effective_user.id, subscriptions.status(update.effective_user.id)['reminders'])
+    await update.effective_message.reply_text('GC Plans: Hobby 250 Stars, Plus 500 Stars, Pro 1,500 Stars per 30 days. Six-month plans save 50 Stars. Start a one-hour trial or purchase prepaid access. Use /stopreminders to stop daily upgrade suggestions.', reply_markup=plans_keyboard())
+
+
+async def stop_reminders_command(update, context):
+    subscriptions.reminders(update.effective_user.id, False)
+    await update.effective_message.reply_text('Upgrade reminders stopped. You can still open /plans anytime.')
+
+
+async def payment_support_command(update, context):
+    user = update.effective_user
+    if not context.args:
+        await update.effective_message.reply_text('Send /paysupport followed by your payment issue and receipt reference. Never send passwords or bot tokens.')
+        return
+    text = ' '.join(context.args)[:1500]
+    try:
+        await context.bot.send_message(developer_id(), f'Payment support · user {user.id}\n{text}')
+    except TelegramError:
+        await update.effective_message.reply_text('Support delivery failed. Please retry later; your payment receipt remains available in Telegram.')
+        return
+    await update.effective_message.reply_text('Your payment issue has been sent for review.')
+
+
+async def stars_checkout(update, context):
+    query = update.pre_checkout_query
+    valid = subscriptions.valid_order(query.invoice_payload, query.from_user.id, query.currency, query.total_amount)
+    await query.answer(ok=valid, error_message=None if valid else 'This order is invalid or expired. Please reopen Plans.')
+
+
+async def stars_payment(update, context):
+    payment = update.effective_message.successful_payment
+    try:
+        subscriptions.fulfil(payment.invoice_payload, update.effective_user.id, payment.currency, payment.total_amount, payment.telegram_payment_charge_id)
+    except (ValueError, sqlite3.IntegrityError):
+        logger.exception('Payment requires manual reconciliation')
+        await update.effective_message.reply_text('Your payment needs review. Please use /paysupport with your receipt. Do not pay again.')
+        return
+    await update.effective_message.reply_text('Payment confirmed. Open Plans to attach your group. Existing group connections remain active within your plan limit.', reply_markup=plans_keyboard())
+
+
+async def subscription_guard(update, context):
+    chat = update.effective_chat
+    if not chat or chat.type not in GROUP_TYPES or subscriptions.legacy(chat.id):
+        return
+    if not subscriptions.group_plan(chat.id):
+        await send_unapproved_group_notice(chat, context)
+        if update.callback_query:
+            await update.callback_query.answer('An active group plan is required.', show_alert=True)
+        raise ApplicationHandlerStop
+    message = update.effective_message
+    if message and (message.text or '').startswith('/'):
+        command = message.text.split()[0].split('@')[0][1:].lower()
+        if not subscriptions.command_enabled(chat.id, requested_command(update)):
+            await message.reply_text('Your plan does not include this command. Use /plans to upgrade.')
+            raise ApplicationHandlerStop
+    if update.callback_query and not subscriptions.feature(chat.id, 'economy'):
+        await update.callback_query.answer('Upgrade to Plus to use interactive rewards and group tools.', show_alert=True)
+        raise ApplicationHandlerStop
+
+
+async def subscription_reminder_loop(bot):
+    while True:
+        for account in subscriptions.expired_accounts():
+            subscriptions.expiry_notified(account['user_id'], account['expires'])
+            if subscriptions.status(account['user_id'])['active']:
+                continue
+            try:
+                await bot.send_message(account['user_id'], 'Your GC trial or plan has expired. Bot access is paused for your connected groups. Open Plans to purchase or renew access. Your existing group records are kept.', reply_markup=plans_keyboard())
+                subscriptions.reminder_sent(account['user_id'])
+            except Forbidden:
+                subscriptions.reminders(account['user_id'], False)
+            except TelegramError:
+                logger.warning('Could not deliver expiry notice to %s', account['user_id'])
+        for account in subscriptions.reminder_recipients():
+            user_id = account['user_id']
+            subscriptions.reminder_sent(user_id)
+            if account['expires'] > time.time() and account['plan'] == 'plus':
+                advertisement = 'Upgrade to Pro for two groups, detailed referral sequences, sensitive account-evidence reviews and advanced administrator controls. Pro costs 1,500 Stars for 30 days or 8,950 for 180 days. Your remaining paid days are kept when you upgrade.'
+            elif account['expires'] > time.time() and account['plan'] == 'hobby':
+                advertisement = 'Add community rewards with Plus: claims, streaks, referrals and activity rankings for 500 Stars per 30 days. Pro adds advanced review tools and two groups for 1,500. Six-month plans save 50 Stars, and upgrades keep remaining paid days.'
+            else:
+                advertisement = 'Continue with GC: Hobby offers moderation (250 Stars/month); Plus adds claims, referrals and rankings (500); Pro adds advanced review tools and two groups (1,500). Six-month plans save 50 Stars.'
+            try:
+                await bot.send_message(user_id, advertisement+' Open /plans, or /stopreminders to stop these daily suggestions.', reply_markup=plans_keyboard())
+                subscriptions.reminder_sent(user_id)
+            except Forbidden:
+                subscriptions.reminders(user_id, False)
+            except TelegramError:
+                logger.warning('Could not deliver subscription reminder to %s', user_id)
+            await asyncio.sleep(.1)
+        await asyncio.sleep(60)
 
 
 def main() -> None:
@@ -5948,6 +6063,13 @@ def main() -> None:
         .post_shutdown(stop_bot_services)
         .build()
     )
+    app.add_handler(MessageHandler(filters.ALL, subscription_guard), group=-10)
+    app.add_handler(CallbackQueryHandler(subscription_guard), group=-10)
+    app.add_handler(PreCheckoutQueryHandler(stars_checkout), group=-10)
+    app.add_handler(MessageHandler(filters.SUCCESSFUL_PAYMENT, stars_payment), group=-5)
+    app.add_handler(CommandHandler('plans', plans_command))
+    app.add_handler(CommandHandler('paysupport', payment_support_command))
+    app.add_handler(CommandHandler('stopreminders', stop_reminders_command))
     app.add_handler(
         MessageHandler(
             filters.ChatType.GROUPS & (filters.TEXT | filters.CAPTION), restricted_share_guard

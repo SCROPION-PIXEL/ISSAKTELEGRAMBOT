@@ -22,6 +22,8 @@ from telegram.constants import ChatMemberStatus
 from telegram.error import TelegramError
 from supporters import verified_supporter, mark_ranking_supporters
 from developer_access import is_developer
+import subscriptions
+from telegram import LabeledPrice
 from economy import member_message_periods, member_claim_streak, claim_streak_leaderboard, chatter_period_leaderboard, chatter_period_rank, member_rank
 from cashout_store import initialize_cashouts, reserve_cashout, mark_cashout_notified, release_undelivered_cashout, CashoutError, CASHOUT_METHODS
 from cashout_flow import CashoutFlow
@@ -69,6 +71,20 @@ app.mount("/assets", StaticFiles(directory=STATIC_DIR), name="assets")
 
 @app.middleware("http")
 async def dashboard_cache_policy(request, call_next):
+    if request.method == 'POST' and request.url.path.startswith('/api/') and not request.url.path.startswith('/api/plans'):
+        try:
+            body = await request.json()
+        except (ValueError, TypeError):
+            body = {}
+        chat_id = body.get('chat_id') if isinstance(body, dict) else None
+        if isinstance(chat_id, int) and not subscriptions.legacy(chat_id):
+            path = request.url.path
+            level = 'advanced' if path.startswith('/api/developer') or path.startswith('/api/staff/access') or path == '/api/staff/account-review' else 'basic' if path in ('/api/dashboard','/api/staff','/api/staff/action','/api/staff/member-info') else 'economy'
+            if path == '/api/staff/action' and body.get('command') in ('grant','setbal'):
+                level = 'economy'
+            if not subscriptions.feature(chat_id, level):
+                from fastapi.responses import JSONResponse
+                return JSONResponse({'detail':'Your group plan does not include this feature. Open Plans to upgrade.'}, status_code=403)
     response = await call_next(request)
     # Telegram webviews must fetch current controls and never retain private API data.
     response.headers["Cache-Control"] = "no-store, max-age=0"
@@ -179,6 +195,18 @@ async def require_staff(chat_id, user):
     return member
 
 
+@app.post('/api/staff/account-review')
+async def customer_account_review(payload: GroupPayload):
+    from account_review import possible_multiple_accounts
+    user = authenticated_user(payload.init_data)
+    actor = await require_staff(payload.chat_id, user)
+    if actor.status != ChatMemberStatus.OWNER and not is_developer(user['id']):
+        raise HTTPException(403, 'Only the group owner can review sensitive account evidence.')
+    if not subscriptions.feature(payload.chat_id, 'advanced'):
+        raise HTTPException(403, 'Pro is required for advanced account reviews.')
+    return {'cases': possible_multiple_accounts(DATABASE_PATH, payload.chat_id)}
+
+
 @app.post("/api/staff/access")
 async def staff_access(payload: GroupPayload):
     import bot as moderation
@@ -223,9 +251,9 @@ async def staff_dashboard(payload: GroupPayload):
     owner = actor.status == ChatMemberStatus.OWNER or developer
     commands = moderation.OWNER_MENU_COMMANDS
     # Include explicitly delegated owner commands, excluding owner-exclusive controls.
-    allowed = [command for command in commands if owner or (
+    allowed = [command for command in commands if subscriptions.command_enabled(payload.chat_id, command.command) and (owner or (
         command.command not in moderation.NON_DELEGATABLE_OWNER_COMMANDS
-        and admin_permission(payload.chat_id, user["id"], "command:" + command.command, command.command not in moderation.OWNER_CAPABILITIES))]
+        and admin_permission(payload.chat_id, user["id"], "command:" + command.command, command.command not in moderation.OWNER_CAPABILITIES)))]
     with sqlite3.connect(DATABASE_PATH) as database:
         database.row_factory = sqlite3.Row
         referrals = [dict(row) for row in database.execute(
@@ -336,7 +364,7 @@ def registered_groups() -> list[int]:
     with sqlite3.connect(DATABASE_PATH) as database:
         rows = database.execute("SELECT chat_id FROM group_settings").fetchall()
     approved = {int(value.strip()) for value in os.getenv("APPROVED_GROUP_IDS", "").split(",") if value.strip()}
-    return [row[0] for row in rows if row[0] in approved]
+    return [row[0] for row in rows if row[0] in approved or row[0] in subscriptions.active_groups()]
 
 
 async def group_member(chat_id: int, user_id: int):
@@ -421,6 +449,7 @@ async def dashboard_data(chat_id: int, user: dict) -> dict:
         "is_admin": member.status in ADMIN_STATUSES,
         "is_owner": member.status == ChatMemberStatus.OWNER,
         "is_developer": is_developer(user["id"]),
+        "plan": subscriptions.group_plan(chat_id),
         "can_grant": member.status == ChatMemberStatus.OWNER or (
             member.status == ChatMemberStatus.ADMINISTRATOR and admin_permission(chat_id, user["id"], "command:grant")),
         "can_claim": (member.status not in ADMIN_STATUSES or admin_permission(chat_id, user["id"], "benefit:claims")) and (
@@ -485,6 +514,78 @@ async def cashout(payload: CashoutPayload):
 @app.get("/", include_in_schema=False)
 async def index() -> FileResponse:
     return FileResponse(STATIC_DIR / "dashboard.html")
+
+
+@app.get('/plans', include_in_schema=False)
+async def plans_page():
+    return FileResponse(STATIC_DIR / 'plans.html')
+
+
+class PlanPurchase(AuthPayload):
+    plan: str
+    months: StrictInt
+
+
+class PlanGroup(AuthPayload):
+    chat_id: StrictInt
+    trial: bool = False
+
+
+class ReminderChoice(AuthPayload):
+    enabled: bool
+
+
+@app.post('/api/plans')
+async def plans_status(payload: AuthPayload):
+    user = authenticated_user(payload.init_data)
+    subscriptions.reminders(user['id'], subscriptions.status(user['id'])['reminders'])
+    return {'plans': subscriptions.PLANS, 'account': subscriptions.status(user['id'])}
+
+
+@app.post('/api/plans/invoice')
+async def plans_invoice(payload: PlanPurchase):
+    user = authenticated_user(payload.init_data)
+    try:
+        order, amount = subscriptions.create_order(user['id'], payload.plan, payload.months)
+    except ValueError as error:
+        raise HTTPException(400, str(error))
+    async with Bot(BOT_TOKEN) as bot:
+        url = await bot.create_invoice_link(title=f'GC {payload.plan.title()} · {payload.months} month(s)', description='Prepaid group bot access. Each month is 30 days. No automatic renewal. Group limits apply. Cashouts are funded by your group, not by this purchase.', payload=order, provider_token='', currency='XTR', prices=[LabeledPrice('Group bot access', amount)])
+    return {'url': url}
+
+
+@app.post('/api/plans/group')
+async def plans_group(payload: PlanGroup):
+    user = authenticated_user(payload.init_data)
+    if payload.chat_id >= 0:
+        raise HTTPException(400, 'Enter a Telegram group ID, not a user ID.')
+    async with Bot(BOT_TOKEN) as bot:
+        member = await bot.get_chat_member(payload.chat_id, user['id'])
+        me = await bot.get_me()
+        bot_member = await bot.get_chat_member(payload.chat_id, me.id)
+    if member.status != ChatMemberStatus.OWNER:
+        raise HTTPException(403, 'Only the Telegram group owner can attach a group.')
+    if bot_member.status != ChatMemberStatus.ADMINISTRATOR:
+        raise HTTPException(400, 'Add the bot as an administrator with the permissions needed for moderation first.')
+    try:
+        subscriptions.attach(user['id'], payload.chat_id, payload.trial)
+    except ValueError as error:
+        raise HTTPException(400, str(error))
+    return subscriptions.status(user['id'])
+
+
+@app.post('/api/plans/reminders')
+async def plans_reminders(payload: ReminderChoice):
+    user = authenticated_user(payload.init_data)
+    subscriptions.reminders(user['id'], payload.enabled)
+    return {'enabled': payload.enabled}
+
+
+@app.post('/api/plans/disconnect')
+async def plans_disconnect(payload: PlanGroup):
+    user = authenticated_user(payload.init_data)
+    subscriptions.detach(user['id'], payload.chat_id)
+    return subscriptions.status(user['id'])
 
 
 @app.post("/api/groups")
