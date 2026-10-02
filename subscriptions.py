@@ -30,6 +30,13 @@ def db():
         CREATE TABLE IF NOT EXISTS customer_expiry_notices(user_id INTEGER PRIMARY KEY,expires INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS countdown_cycles(user_id INTEGER PRIMARY KEY,started INTEGER NOT NULL,months INTEGER NOT NULL,expires INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS countdown_deliveries(user_id INTEGER NOT NULL,expires INTEGER NOT NULL,slot TEXT NOT NULL,sent_at INTEGER NOT NULL,PRIMARY KEY(user_id,expires,slot));
+        CREATE TABLE IF NOT EXISTS group_trial_history(chat_id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL,started INTEGER NOT NULL,expires INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS subscription_migrations(name TEXT PRIMARY KEY);
+        INSERT OR IGNORE INTO group_trial_history(chat_id,user_id,started,expires)
+        SELECT g.chat_id,g.user_id,CASE WHEN a.plan='trial' THEN a.expires-3600 ELSE 0 END,CASE WHEN a.plan='trial' THEN a.expires ELSE 0 END
+        FROM customer_groups g JOIN customer_access a USING(user_id)
+        WHERE a.trial_used=1 AND NOT EXISTS(SELECT 1 FROM subscription_migrations WHERE name='group_trial_history_v1');
+        INSERT OR IGNORE INTO subscription_migrations VALUES('group_trial_history_v1');
         ''')
         yield con
 
@@ -108,7 +115,10 @@ def attach(user_id, chat_id, trial=False):
     with db() as con:
         con.execute('BEGIN IMMEDIATE')
         row = con.execute('SELECT * FROM customer_access WHERE user_id=?', (user_id,)).fetchone()
+        history = con.execute('SELECT * FROM group_trial_history WHERE chat_id=?', (chat_id,)).fetchone()
         if trial:
+            if history:
+                raise ValueError('This group has already used its free trial. Choose a paid plan to continue.')
             if row and (row['trial_used'] or row['expires'] > time.time()):
                 raise ValueError('Your trial has already been used or a plan is active.')
             con.execute("INSERT INTO customer_access(user_id,plan,expires,trial_used) VALUES(?,'trial',?,1) ON CONFLICT(user_id) DO UPDATE SET plan='trial',expires=excluded.expires,trial_used=1", (user_id,int(time.time())+3600))
@@ -116,6 +126,8 @@ def attach(user_id, chat_id, trial=False):
             row = con.execute('SELECT * FROM customer_access WHERE user_id=?', (user_id,)).fetchone()
         if not row or row['expires'] <= time.time():
             raise ValueError('Choose a paid plan or start your one-hour trial.')
+        if row['plan'] == 'trial' and not trial and (not history or history['user_id'] != user_id or history['expires'] != row['expires']):
+            raise ValueError('A trial can only reconnect its original group. It cannot be moved or restarted.')
         assigned = con.execute('SELECT user_id FROM customer_groups WHERE chat_id=?', (chat_id,)).fetchone()
         if assigned and assigned[0] != user_id:
             raise ValueError('This group is attached to another customer. Contact payment support.')
@@ -123,6 +135,8 @@ def attach(user_id, chat_id, trial=False):
         count = con.execute('SELECT COUNT(*) FROM customer_groups WHERE user_id=?', (user_id,)).fetchone()[0]
         if not assigned and count >= limit:
             raise ValueError('Your plan’s group limit has been reached.')
+        if trial:
+            con.execute('INSERT INTO group_trial_history VALUES(?,?,?,?)', (chat_id,user_id,row['expires']-3600,row['expires']))
         con.execute('INSERT OR IGNORE INTO customer_groups VALUES(?,?)', (chat_id,user_id))
         con.execute('INSERT OR IGNORE INTO group_settings(chat_id) VALUES(?)', (chat_id,))
 
