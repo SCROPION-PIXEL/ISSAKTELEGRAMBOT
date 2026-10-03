@@ -285,6 +285,20 @@ async def staff_dashboard(payload: GroupPayload):
     return {"role": "developer" if developer else "owner" if owner else "admin", "commands": [{"name": c.command, "description": c.description, "in_app": c.command in {"warn", "unwarn", "mute", "unmute", "ban", "unban", "setbal", "grant"}} for c in allowed], "referrals": referrals}
 
 
+@app.post('/api/staff/members')
+async def staff_members(payload: GroupPayload):
+    from contextlib import closing
+    user = authenticated_user(payload.init_data)
+    actor = await require_staff(payload.chat_id, user)
+    if actor.status != ChatMemberStatus.OWNER and not is_developer(user['id']):
+        raise HTTPException(403, 'Only the owner or developer can use this member picker.')
+    with closing(sqlite3.connect(DATABASE_PATH)) as database:
+        database.row_factory = sqlite3.Row
+        members = [dict(row) for row in database.execute(
+            'SELECT user_id, display_name, username, points FROM member_stats WHERE chat_id=? ORDER BY lower(display_name), user_id', (payload.chat_id,))]
+    return {'members': members}
+
+
 @app.post("/api/staff/action")
 async def staff_action(payload: StaffAction):
     import bot as moderation
