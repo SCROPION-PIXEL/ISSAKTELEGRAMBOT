@@ -1,5 +1,5 @@
 const tg=window.Telegram?.WebApp,$=s=>document.querySelector(s);let months=1,account=null,busy=false,peerUI=null;
-async function setupPeer(owner){if(!peerUI){const module=await import('/assets/peer-deals.mjs?v=1');peerUI=module.setup({api,tg,notice,refresh,owner});}}
+async function setupPeer(owner){if(!peerUI){const module=await import('/assets/peer-deals.mjs?v=2');peerUI=module.setup({api,tg,notice,refresh,owner});}}
 function node(tag,text){const n=document.createElement(tag);n.textContent=text;return n;}
 async function api(path,data={}){const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({init_data:tg?.initData||'',...data})});const result=await r.json();if(!r.ok)throw Error(typeof result.detail==='string'?result.detail:'Request failed. Please try again.');return result;}
 function notice(text){$('#status').textContent=text;}
