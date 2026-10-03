@@ -100,6 +100,55 @@ class GroupPayload(AuthPayload):
     chat_id: int
 
 
+class RankingPhotoPayload(GroupPayload):
+    user_id: StrictInt
+
+
+_ranking_photo_cache = {}
+
+
+@app.post('/api/ranking/photo')
+async def ranking_photo(payload: RankingPhotoPayload):
+    """Serve a thumbnail through the authenticated API, never a bot-token URL."""
+    import asyncio
+    import base64
+    from io import BytesIO
+    from PIL import Image, ImageOps
+    user = authenticated_user(payload.init_data)
+    await require_group_member(payload.chat_id, user)
+    if payload.user_id <= 0:
+        raise HTTPException(400, 'Invalid member ID.')
+    with closing(sqlite3.connect(DATABASE_PATH)) as database:
+        known = database.execute('SELECT 1 FROM member_stats WHERE chat_id=? AND user_id=?', (payload.chat_id, payload.user_id)).fetchone()
+    if not known:
+        raise HTTPException(404, 'Member not recorded in this group.')
+    key = (payload.chat_id, payload.user_id)
+    cached = _ranking_photo_cache.get(key)
+    if cached and cached[0] > time.monotonic():
+        return {'photo_url': cached[1]}
+    photo_url = None
+    try:
+        async with Bot(BOT_TOKEN) as telegram_bot:
+            photos = await telegram_bot.get_user_profile_photos(payload.user_id, limit=1)
+            if photos.photos:
+                photo_file = await telegram_bot.get_file(photos.photos[0][0].file_id)
+                raw = await photo_file.download_as_bytearray()
+                if len(raw) <= 2_000_000:
+                    def thumbnail():
+                        with Image.open(BytesIO(raw)) as source:
+                            image = ImageOps.fit(source.convert('RGB'), (64, 64), method=Image.Resampling.LANCZOS)
+                        output = BytesIO()
+                        image.save(output, format='JPEG', quality=85)
+                        return 'data:image/jpeg;base64,' + base64.b64encode(output.getvalue()).decode('ascii')
+                    photo_url = await asyncio.to_thread(thumbnail)
+    except (TelegramError, OSError, ValueError):
+        pass  # Hidden or unavailable profile photos use a circular initial instead.
+    if len(_ranking_photo_cache) >= 256:
+        _ranking_photo_cache.pop(next(iter(_ranking_photo_cache)))
+    _ranking_photo_cache[key] = (time.monotonic() + (300 if photo_url else 60), photo_url)
+    return {'photo_url': photo_url}
+
+
 class TransferPayload(GroupPayload):
     recipient_id: int
     amount: int
