@@ -28,7 +28,7 @@ from telegram import LabeledPrice
 from economy import member_message_periods, member_claim_streak, claim_streak_leaderboard, chatter_period_leaderboard, chatter_period_rank, member_rank
 from cashout_store import initialize_cashouts, reserve_cashout, mark_cashout_notified, release_undelivered_cashout, CashoutError, CASHOUT_METHODS
 from cashout_flow import CashoutFlow
-from pydantic import StrictInt
+from pydantic import StrictInt, StrictBool, Field
 from economy import pending_referrer, qualify_referral_record, daily_reward_amount
 
 from economy import (
@@ -80,7 +80,7 @@ async def dashboard_cache_policy(request, call_next):
         chat_id = body.get('chat_id') if isinstance(body, dict) else None
         if isinstance(chat_id, int) and not subscriptions.legacy(chat_id):
             path = request.url.path
-            level = 'advanced' if path.startswith('/api/developer') or path.startswith('/api/staff/access') or path == '/api/staff/account-review' else 'basic' if path in ('/api/dashboard','/api/staff','/api/staff/action','/api/staff/member-info') else 'economy'
+            level = 'advanced' if path.startswith('/api/developer') or path.startswith('/api/staff/access') or path.startswith('/api/staff/administrators') or path == '/api/staff/account-review' else 'basic' if path in ('/api/dashboard','/api/staff','/api/staff/action','/api/staff/member-info') else 'economy'
             if path == '/api/staff/action' and body.get('command') in ('grant','setbal'):
                 level = 'economy'
             if not subscriptions.feature(chat_id, level):
@@ -332,6 +332,43 @@ async def staff_dashboard(payload: GroupPayload):
         admin_menu_names = {c.command for c in moderation.ADMIN_MENU_COMMANDS}
         allowed = [c for c in allowed if c.command not in admin_menu_names or moderation.command_visibility_enabled(payload.chat_id, "admin", c.command)]
     return {"role": "developer" if developer else "owner" if owner else "admin", "commands": [{"name": c.command, "description": c.description, "in_app": c.command in {"warn", "unwarn", "mute", "unmute", "ban", "unban", "setbal", "grant"}} for c in allowed], "referrals": referrals}
+
+
+class AdministratorAction(GroupPayload):
+    target_id: StrictInt
+    action: str
+    rights: dict[str, StrictBool] = Field(default_factory=dict)
+    title: str = ''
+
+
+async def require_admin_manager(payload):
+    user = authenticated_user(payload.init_data)
+    actor = await require_staff(payload.chat_id, user)
+    if actor.status != ChatMemberStatus.OWNER and not is_developer(user['id']):
+        raise HTTPException(403, 'Only the group owner or developer can manage administrators.')
+    return user
+
+
+@app.post('/api/staff/administrators')
+async def administrators(payload: GroupPayload):
+    from administrator_tools import RIGHTS, rights_of, bot_authority
+    user = await require_admin_manager(payload)
+    async with Bot(BOT_TOKEN) as telegram_bot:
+        enabled, own = await bot_authority(telegram_bot, payload.chat_id)
+        admins = await telegram_bot.get_chat_administrators(payload.chat_id)
+        entries = [{'user_id': entry.user.id, 'name': entry.user.full_name, 'username': entry.user.username,
+                    'role': str(entry.status), 'title': getattr(entry, 'custom_title', '') or '', 'rights': rights_of(entry),
+                    'editable': enabled and entry.status == ChatMemberStatus.ADMINISTRATOR and bool(getattr(entry, 'can_be_edited', False)) and entry.user.id != user['id'] and not is_developer(entry.user.id)} for entry in admins if not entry.user.is_bot]
+        await mark_panel_supporters(telegram_bot, entries)
+    return {'admins': entries, 'enabled': enabled, 'rights': [{'key': key, 'label': label, 'available': bool(getattr(own,key,False))} for key,label in RIGHTS.items()]}
+
+
+@app.post('/api/staff/administrators/action')
+async def administrator_action(payload: AdministratorAction):
+    from administrator_tools import change_admin
+    user = await require_admin_manager(payload)
+    async with Bot(BOT_TOKEN) as telegram_bot:
+        return await change_admin(telegram_bot, DATABASE_PATH, payload.chat_id, user['id'], payload.target_id, payload.action, payload.rights, payload.title)
 
 
 @app.post('/api/staff/members')
