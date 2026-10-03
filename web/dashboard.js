@@ -29,7 +29,7 @@ function decorateNavigation(){
 
 function decorateProfile(){
  const data=state.data,profile=$('#profile');profile.querySelectorAll('[data-home-extra]').forEach(n=>n.remove());
- for(const view of ['activity','referrals','top','cashout']){const tab=document.querySelector(`#nav button[data-view="${view}"]`);if(tab)tab.hidden=data.plan==='hobby';}if(data.plan==='hobby'){document.querySelector('#nav button[data-view="profile"]').click();const note=el('p','Hobby includes the basic dashboard and moderation. Open Plans to unlock community rewards and rankings.');note.dataset.homeExtra='true';profile.append(note);}
+ for(const view of ['activity','referrals','top','cashout']){const tab=document.querySelector(`#nav button[data-view="${view}"]`);if(tab)tab.hidden=data.plan_features?.economy===false;}if(data.plan_features?.economy===false){document.querySelector('#nav button[data-view="profile"]').click();const note=el('p','Hobby includes the basic dashboard and moderation. Open Plans to unlock community rewards and rankings.');note.dataset.homeExtra='true';profile.append(note);}
  const plansLink=el('a','Plans & upgrades ↗');plansLink.href='/plans';plansLink.dataset.homeExtra='true';plansLink.style.cssText='display:block;margin:16px 0;color:#d6c4fa;font-size:13px';profile.append(plansLink);
  if(!$('#identity img')){const fallback=el('div',data.profile.name.slice(0,1).toUpperCase());fallback.className='avatar-fallback';$('#identity').prepend(fallback);}
  const value=el('p','$'+(data.me.points/250).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2})+' cashout value');value.id='balance-value';value.dataset.homeExtra='true';profile.append(value);
@@ -48,6 +48,7 @@ async function loadStaff(){
  const intro=el('p','Member tools and group reviews. Find your permitted commands in My Commands.');
  section.append(heading,intro);
  const staffTabs=el('nav','');staffTabs.className='staff-tabs';staffTabs.setAttribute('aria-label','Staff views');
+ if(state.data.is_subscription_owner){const rentals=el('a','🤝 Peer-to-Peer');rentals.href='/plans?peer=owner';rentals.style.cssText='color:#d6c4fa;padding:11px;font-size:12px;align-self:center';staffTabs.append(rentals);}
  const overviewButton=el('button','Overview'),commandsButton=el('button','My Commands'),accessButton=el('button','Access');overviewButton.type=commandsButton.type=accessButton.type='button';staffTabs.append(overviewButton,commandsButton,accessButton);section.append(staffTabs);
  const controls=el('div','');controls.className='my-commands';controls.hidden=true;
  const overview=el('div','');overview.className='staff-overview';
@@ -77,7 +78,7 @@ async function loadStaff(){
  section.append(el('h2','Group referral audit'),el('p','Each entry shows who invited whom. Totals are since joining; confirmation uses the consecutive three-day requirement.'));
  let previous=null;
  for(const invite of data.referrals){if(previous!==invite.referrer_id){section.append(el('h3',(invite.referrer_name||'Member')+' · ID '+invite.referrer_id));previous=invite.referrer_id;}const card=el('article','');card.append(el('b','Invited: '+(invite.invited_username?'@'+invite.invited_username:invite.invited_name||'Member')+' · ID '+invite.referee_id),el('p',invite.qualified_at?'Confirmed · referral reward recorded':'Pending requirements'),el('small',`${invite.claims} claims · ${invite.messages} accepted messages since joining`));section.append(card);}if(!data.referrals.length)section.append(el('p','No referral records yet.'));
- if(data.role==='developer'||(data.role==='owner'&&['pro','trial'].includes(state.data.plan))){
+ if(data.role==='developer'||(data.role==='owner'&&(state.data.plan_features?state.data.plan_features.advanced:['pro','trial'].includes(state.data.plan)))){
   const sequenceModule=await import('/assets/referral_sequences.mjs?v=1');
   section.append(sequenceModule.renderReferralSequences(data.referrals));
   section.append(el('h2','Possible Multiple Accounts'),el('p','Evidence for review only. These signals do not prove that accounts belong to one person. No automatic bans or balance changes are applied.'));
