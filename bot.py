@@ -5363,6 +5363,7 @@ MEMBER_MENU_COMMANDS = [
     BotCommand("report", "Report a replied message with a reason"),
     BotCommand("bugreport", "Submit a bot issue"),
     BotCommand("me", "View your group profile"),
+    BotCommand("balance", "View your profile and coin balance"),
     BotCommand("activity", "View your activity"),
     BotCommand("supporter", "View your supporter tier"),
     BotCommand("mywarns", "View your warnings"),
@@ -6214,6 +6215,7 @@ def main() -> None:
     app.add_handler(CommandHandler("leaderboard", leaderboard_command))
     app.add_handler(CommandHandler("toprefers", toprefers_command))
     app.add_handler(CommandHandler("me", me_command))
+    app.add_handler(CommandHandler("balance", balance))
     app.add_handler(CommandHandler("myrace", myrace_command))
     app.add_handler(CommandHandler("mywarns", mywarns_command))
     app.add_handler(CommandHandler("refer", refer_command))
