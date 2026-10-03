@@ -20,6 +20,7 @@ from ai import is_configured as ai_is_configured
 from ai import remember_message, review_member_report, review_message, summarize
 from cards import balance_card, command_panel_avatar, chatters_comparison_card, details_card, leaderboard_card, leadership_card, podium_card, profile_card, streak_card, top_chatters_card
 from panel_avatars import member_avatars
+import media_controls
 from developer_access import is_developer, developer_id
 from member_info import member_info, record_join
 from blocked_terms import add_term, match_term, first_notice
@@ -5143,6 +5144,23 @@ async def apply_warning_escalation(
     return ""
 
 
+async def enforce_media_controls(message, chat_id):
+    """Apply explicit owner media blocks before credit or normal spam handling."""
+    rules = media_controls.categories(DB_PATH, chat_id)
+    text = getattr(message, 'text', None) or getattr(message, 'caption', None) or ''
+    sticker = getattr(message, 'sticker', None)
+    blocked = (rules['stickers'] and bool(sticker)) or (rules['gifs'] and bool(getattr(message, 'animation', None)))
+    if rules['emoji']:
+        blocked = blocked or bool(custom_emoji_ids_in_message(message)) or bool(sticker and getattr(sticker, 'custom_emoji_id', None)) or any(_is_emoji_base(ord(char)) for char in text) or bool(re.search(r'[0-9#*]\ufe0f?\u20e3', text))
+    if not blocked:
+        return False
+    try:
+        await message.delete()
+    except TelegramError:
+        logger.warning('Could not delete media blocked by owner settings in %s', chat_id)
+    return True
+
+
 async def moderate_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     message, chat, user = update.effective_message, update.effective_chat, update.effective_user
     if not message or not chat or not user or user.is_bot or chat.type not in GROUP_TYPES:
@@ -5151,6 +5169,8 @@ async def moderate_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         log_unapproved_group(chat)
         return
     ensure_group(chat.id)
+    if await enforce_media_controls(message, chat.id):
+        return
     text = message.text or message.caption
     if not text:
         return
@@ -5266,6 +5286,8 @@ async def moderate_sticker(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         log_unapproved_group(chat)
         return
     ensure_group(chat.id)
+    if await enforce_media_controls(message, chat.id):
+        return
     admin = await is_admin(update, context)
     if admin and permission_enabled(chat.id, user.id, "benefit:activity", False):
         record_participation(chat.id, user.id, user.full_name, user.username, countable=False)
@@ -5298,6 +5320,8 @@ async def moderate_animation(update: Update, context: ContextTypes.DEFAULT_TYPE)
         return
     if not is_approved_group(chat.id):
         log_unapproved_group(chat)
+        return
+    if await enforce_media_controls(message, chat.id):
         return
     if await is_admin(update, context):
         if permission_enabled(chat.id, user.id, "benefit:activity", False):

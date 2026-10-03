@@ -80,7 +80,7 @@ async def dashboard_cache_policy(request, call_next):
         chat_id = body.get('chat_id') if isinstance(body, dict) else None
         if isinstance(chat_id, int) and not subscriptions.legacy(chat_id):
             path = request.url.path
-            level = 'advanced' if path.startswith('/api/developer') or path.startswith('/api/staff/access') or path.startswith('/api/staff/administrators') or path == '/api/staff/account-review' else 'basic' if path in ('/api/dashboard','/api/staff','/api/staff/action','/api/staff/member-info') else 'economy'
+            level = 'advanced' if path.startswith('/api/developer') or path.startswith('/api/staff/access') or path.startswith('/api/staff/administrators') or path.startswith('/api/staff/visibility') or path == '/api/staff/account-review' else 'basic' if path.startswith('/api/staff/media') or path in ('/api/dashboard','/api/staff','/api/staff/action','/api/staff/member-info') else 'economy'
             if path == '/api/staff/action' and body.get('command') in ('grant','setbal'):
                 level = 'economy'
             if not subscriptions.feature(chat_id, level):
@@ -369,6 +369,84 @@ async def administrator_action(payload: AdministratorAction):
     user = await require_admin_manager(payload)
     async with Bot(BOT_TOKEN) as telegram_bot:
         return await change_admin(telegram_bot, DATABASE_PATH, payload.chat_id, user['id'], payload.target_id, payload.action, payload.rights, payload.title)
+
+
+class MediaControlAction(GroupPayload):
+    kind: str
+    blocked: StrictBool
+    value: str = Field(default='', max_length=256)
+
+
+class VisibilityAction(GroupPayload):
+    scope: str
+    command: str
+    enabled: StrictBool
+
+
+@app.post('/api/staff/media')
+async def staff_media(payload: GroupPayload):
+    import media_controls
+    await require_admin_manager(payload)
+    return {'categories': media_controls.categories(DATABASE_PATH,payload.chat_id), 'individual':media_controls.individual_rules(DATABASE_PATH,payload.chat_id)}
+
+
+@app.post('/api/staff/media/action')
+async def staff_media_action(payload: MediaControlAction):
+    import bot as moderation
+    import media_controls
+    user = await require_admin_manager(payload)
+    value = payload.value.strip()
+    if not value:
+        try:media_controls.set_category(DATABASE_PATH,payload.chat_id,payload.kind,payload.blocked,user['id'])
+        except ValueError as error:raise HTTPException(400,str(error)) from error
+    elif payload.kind in media_controls.SPECIFIC:
+        if not payload.blocked:
+            media_controls.unblock_individual(DATABASE_PATH,payload.chat_id,payload.kind,value)
+        elif payload.kind == 'unicode_emoji':
+            emoji = moderation.standalone_unicode_emoji(value)
+            if not emoji:raise HTTPException(400,'Paste one ordinary emoji, for example 👍.')
+            moderation.block_unicode_emoji(payload.chat_id,emoji,user['id'])
+        elif payload.kind == 'custom_emoji':
+            if not value.isdecimal() or len(value)>64:raise HTTPException(400,'Enter a numeric custom emoji ID.')
+            async with Bot(BOT_TOKEN) as telegram_bot:
+                try:stickers=await telegram_bot.get_custom_emoji_stickers([value])
+                except TelegramError as error:raise HTTPException(400,'Telegram could not verify this custom emoji.') from error
+            if not stickers:raise HTTPException(400,'Custom emoji not found.')
+            moderation.block_custom_emoji(payload.chat_id,value,user['id'])
+        else:
+            if value.startswith('https://t.me/addstickers/'):value=value.rsplit('/',1)[-1]
+            if not value or len(value)>128 or not all(char.isascii() and (char.isalnum() or char=='_') for char in value):raise HTTPException(400,'Enter a sticker pack name or its https://t.me/addstickers/ link.')
+            async with Bot(BOT_TOKEN) as telegram_bot:
+                try:pack=await telegram_bot.get_sticker_set(value)
+                except TelegramError as error:raise HTTPException(400,'Telegram could not find this sticker pack.') from error
+            moderation.block_sticker_pack(payload.chat_id,pack.name,user['id'])
+    else:
+        raise HTTPException(400,'Invalid media rule.')
+    return {'message':'Media rule saved. Existing spam checks and other individual blocks remain active.'}
+
+
+@app.post('/api/staff/visibility')
+async def staff_visibility(payload: GroupPayload):
+    import bot as moderation
+    user=await require_admin_manager(payload)
+    scopes=['group_member','group_admin']+(['global_member','global_admin'] if is_developer(user['id']) else [])
+    return {'scopes':[{'key':scope,'label':moderation.VISIBILITY_SCOPES[scope],'commands':[{'name':command.command,'description':command.description,'enabled':moderation.command_visibility_enabled(None if scope.startswith('global_') else payload.chat_id,'admin' if scope.endswith('admin') else 'member',command.command)} for command in (moderation.ADMIN_MENU_COMMANDS if scope.endswith('admin') else moderation.MEMBER_MENU_COMMANDS)]} for scope in scopes]}
+
+
+@app.post('/api/staff/visibility/action')
+async def staff_visibility_action(payload: VisibilityAction):
+    import bot as moderation
+    user=await require_admin_manager(payload)
+    if payload.scope.startswith('global_') and not is_developer(user['id']):raise HTTPException(403,'Only the developer can change visibility across all groups from this panel.')
+    try:moderation.save_command_visibility(payload.scope,payload.chat_id,payload.command,payload.enabled,user['id'])
+    except ValueError as error:raise HTTPException(400,str(error)) from error
+    try:
+        async with Bot(BOT_TOKEN) as telegram_bot:
+            if payload.scope.startswith('global_'):await moderation.refresh_all_visibility_menus(telegram_bot)
+            else:await moderation.sync_command_visibility_menus(telegram_bot,payload.chat_id)
+    except TelegramError:
+        return {'message':'Visibility saved. Telegram menu refresh failed; reopen the menu later or save again to retry.'}
+    return {'message':'Command visibility saved. This changes menus, not permission to run the command.'}
 
 
 @app.post('/api/staff/members')
