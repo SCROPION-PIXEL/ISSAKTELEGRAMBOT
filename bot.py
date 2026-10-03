@@ -18,7 +18,8 @@ from ai import ask as ask_ai
 from ai import clear_group_memory
 from ai import is_configured as ai_is_configured
 from ai import remember_message, review_member_report, review_message, summarize
-from cards import balance_card, chatters_comparison_card, details_card, leaderboard_card, leadership_card, podium_card, profile_card, streak_card, top_chatters_card
+from cards import balance_card, command_panel_avatar, chatters_comparison_card, details_card, leaderboard_card, leadership_card, podium_card, profile_card, streak_card, top_chatters_card
+from panel_avatars import member_avatars
 from developer_access import is_developer, developer_id
 from member_info import member_info, record_join
 from blocked_terms import add_term, match_term, first_notice
@@ -1964,6 +1965,14 @@ def command_argument(context: ContextTypes.DEFAULT_TYPE) -> str:
 
 async def reply_with_card(update: Update, image, reply_markup=None) -> None:
     """Send a visual panel only where rankings, rewards, or progress benefit from it."""
+    if getattr(image, 'panel_kind', None) == 'details' and update.effective_user:
+        user = update.effective_user
+        try:
+            telegram_bot = update.get_bot() if hasattr(update, 'get_bot') else None
+        except RuntimeError:
+            telegram_bot = None
+        photos = await member_avatars(telegram_bot, [{'user_id': user.id}])
+        image = await asyncio.to_thread(command_panel_avatar, image, user.full_name, photos.get(user.id))
     if getattr(image, "name", "").endswith(".gif"):
         try:
             await update.effective_message.reply_animation(animation=image, reply_markup=reply_markup)
@@ -3149,7 +3158,7 @@ async def streak_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             ),
         )
     else:
-        avatars = await podium_avatars(context, entries)
+        avatars = await podium_avatars(context, entries, limit=10)
         await reply_with_card(
             update,
             streak_card(
@@ -3313,6 +3322,7 @@ async def leaderboard_command(update: Update, context: ContextTypes.DEFAULT_TYPE
         return
     entries = leaderboard(update.effective_chat.id, "points", limit=10, excluded_ids=await ranking_excluded_admins(update.effective_chat.id, context))
     await mark_ranking_supporters(context.bot, entries)
+    avatars = await member_avatars(context.bot, entries)
     if not entries:
         await update.effective_message.reply_text("No leaderboard entries yet. Start chatting to earn points!")
         return
@@ -3326,6 +3336,7 @@ async def leaderboard_command(update: Update, context: ContextTypes.DEFAULT_TYPE
         "points",
         update.effective_user.id,
         animated=False,
+        avatars=avatars,
     )
     await reply_with_card(update, panel)
 
@@ -3335,21 +3346,7 @@ async def podium_avatars(
 ) -> dict[int, bytes]:
     """Fetch ranking profile photos, falling back to initials when unavailable."""
     await mark_ranking_supporters(context.bot, entries)
-    avatars: dict[int, bytes] = {}
-    for entry in entries[:limit]:
-        user_id = entry.get("user_id")
-        if not isinstance(user_id, int):
-            continue
-        try:
-            photos = await context.bot.get_user_profile_photos(user_id, limit=1)
-            if not photos.photos:
-                continue
-            file = await context.bot.get_file(photos.photos[0][-1].file_id)
-            avatars[user_id] = bytes(await file.download_as_bytearray())
-        except TelegramError:
-            # A user may not have a photo or may restrict profile-photo access.
-            continue
-    return avatars
+    return await member_avatars(context.bot, entries, limit=limit)
 
 
 async def topchat_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -3384,6 +3381,7 @@ async def chatters_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     today_entries = chatter_period_leaderboard(chat_id, "today", limit=10, excluded_ids=excluded)
     month_entries = chatter_period_leaderboard(chat_id, "month", limit=10, excluded_ids=excluded)
     await mark_ranking_supporters(context.bot, today_entries + month_entries)
+    avatars = await member_avatars(context.bot, today_entries + month_entries)
     await reply_with_card(
         update,
         chatters_comparison_card(
@@ -3394,6 +3392,7 @@ async def chatters_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             periods["today_messages"],
             chatter_period_rank(chat_id, member_id, "month", excluded_ids=excluded),
             periods["month_messages"],
+            avatars=avatars,
         ),
     )
 

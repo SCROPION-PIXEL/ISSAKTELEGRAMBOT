@@ -315,7 +315,45 @@ def _output(image: Image.Image, filename: str = "group-pulse-panel.png") -> Byte
     return stream
 
 
-def _readable_balance_board(subtitle, entries, current_user_id, animated):
+def _circle_photo(image, x, y, size, photo):
+    """Paste only inside an existing circle, leaving all other pixels untouched."""
+    if not photo:
+        return False
+    try:
+        with Image.open(BytesIO(photo)) as source:
+            fitted = ImageOps.fit(source.convert('RGB'), (size, size), method=Image.Resampling.LANCZOS)
+        mask = Image.new('L', (size, size), 0)
+        ImageDraw.Draw(mask).ellipse((0, 0, size - 1, size - 1), fill=255)
+        image.paste(fitted, (int(x), int(y)), mask)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def _row_avatar(image, draw, x, y, size, entry, avatars):
+    if _circle_photo(image, x, y, size, (avatars or {}).get(entry.get('user_id'))):
+        return
+    draw.ellipse((x, y, x + size - 1, y + size - 1), fill='#202020')
+    initial = (entry.get('display_name') or entry.get('username') or 'Member').strip()[:1].upper() or 'M'
+    font = _font(max(10, size // 2), bold=True)
+    box = draw.textbbox((0, 0), initial, font=font)
+    draw.text((x + (size - _text_width(draw, initial, font)) / 2, y + (size - (box[3] - box[1])) / 2 - box[1]), initial, fill=TEXT, font=font)
+
+
+def command_panel_avatar(panel, display_name, photo=None):
+    """Add a header portrait without resizing the panel or moving its text."""
+    panel.seek(0)
+    with Image.open(panel) as source:
+        image = source.convert('RGB')
+    draw = CoinDraw(image)
+    x, y, size = WIDTH - 168, 86, 70
+    if getattr(panel, 'header_title_width', 0) > x - 100:
+        x, y, size = WIDTH - 130, 56, 36
+    _row_avatar(image, draw, x, y, size, {'user_id': 1, 'display_name': display_name}, {1: photo} if photo else {})
+    return _output(image, 'group-pulse-details.png')
+
+
+def _readable_balance_board(subtitle, entries, current_user_id, animated, avatars=None):
     """Size text for Telegram's scaled chat preview, not only the source PNG."""
     visible = entries[:10]
     height = 254 + max(1, len(visible)) * 60
@@ -349,6 +387,7 @@ def _readable_balance_board(subtitle, entries, current_user_id, animated):
         name_font = _font(34, bold=True)
         name = _trim(draw, _ranking_label(entry), name_font, min(585, value_x - 180))
         draw.text((160, y + 8), name, fill=ink, font=name_font)
+        _row_avatar(image, draw, 131, y + 12, 26, entry, avatars)
         draw.text((value_x, y + 8), value, fill=ink, font=value_font)
         positions.append((950, y + 7, 36))
         y += 60
@@ -367,10 +406,11 @@ def leaderboard_card(
     value_label: str,
     current_user_id: int | None = None,
     animated: bool = False,
+    avatars: dict[int, bytes] | None = None,
 ) -> BytesIO:
     """Render a compact ranking card, like a small dashboard rather than a text dump."""
     if value_key == "points":
-        return _readable_balance_board(subtitle, entries, current_user_id, animated)
+        return _readable_balance_board(subtitle, entries, current_user_id, animated, avatars)
     visible = entries[:10]
     height = 308 + max(1, len(visible)) * 72
     currency_board = value_key == "points"
@@ -426,6 +466,7 @@ def leaderboard_card(
         name = _ranking_label(entry)
         name = _trim(draw, name, row_font, panel_width - 550)
         draw.text((190, y + 13), name, fill=name_colour, font=row_font)
+        _row_avatar(image, draw, 140, y + 8, 40, entry, avatars)
         value = f"{entry[value_key]:,}"
         value_x = value_right - _text_width(draw, value, value_font)
         draw.text((value_x, y + 13), value, fill=value_colour, font=value_font)
@@ -505,6 +546,7 @@ def _chatter_row(
     y: int,
     width: int,
     highlight: str,
+    avatars=None,
 ) -> None:
     """Draw one compact ranking row used in the two-period chatters board."""
     metal = METALS.get(rank)
@@ -525,6 +567,7 @@ def _chatter_row(
     name_font = _font(17, bold=True)
     name = _trim(draw, name, name_font, width - 170)
     draw.text((x + 72, y + 12), name, fill=name_colour, font=name_font)
+    _row_avatar(image, draw, x + 50, y + 12, 20, entry, avatars)
     value = f"{entry['message_count']:,}"
     value_font = _font(17, bold=True)
     draw.text((x + width - 18 - _text_width(draw, value, value_font), y + 12), value, fill=value_colour, font=value_font)
@@ -557,6 +600,7 @@ def chatters_comparison_card(
     today_messages: int,
     month_rank: int | None,
     month_messages: int,
+    avatars: dict[int, bytes] | None = None,
 ) -> BytesIO:
     """Render the requested side-by-side top-ten chatters board."""
     height = 1015
@@ -579,7 +623,7 @@ def chatters_comparison_card(
         draw.text((x + width - 20 - _text_width(draw, status, status_font), 265), status, fill=highlight, font=status_font)
         if entries:
             for index, entry in enumerate(entries[:10], start=1):
-                _chatter_row(image, draw, entry, index, x, 324 + (index - 1) * 50, width, highlight)
+                _chatter_row(image, draw, entry, index, x, 324 + (index - 1) * 50, width, highlight, avatars)
         else:
             draw.rounded_rectangle((x, 324, x + width, 369), radius=10, fill=CARD_ALT, outline=LINE, width=1)
             draw.text((x + 22, 337), "No accepted messages yet.", fill=MUTED, font=_font(17))
@@ -717,6 +761,7 @@ def streak_card(
         initial_font = _font(23, bold=True)
         initial_width = _text_width(draw, initial, initial_font)
         draw.text((circle_x + (circle_size - initial_width) / 2, circle_y + 7), initial, fill=TEXT, font=initial_font)
+        _circle_photo(image, circle_x, circle_y, circle_size, (avatars or {}).get(entry.get('user_id')))
         member_name = _ranking_label(entry)
         member_font = _font(11, bold=True)
         member_name = _trim(draw, member_name, member_font, compact_width - 16)
@@ -1167,4 +1212,7 @@ def details_card(title: str, subtitle: str, fields: list[tuple[str, str]], note:
             draw.text((92, y), line, fill=MUTED, font=normal_font)
             y += 29
     # Crop unused lower space so Telegram cards stay compact.
-    return _output(image.crop((0, 0, WIDTH, min(image.height, y + 62))), "group-pulse-details.png")
+    output = _output(image.crop((0, 0, WIDTH, min(image.height, y + 62))), "group-pulse-details.png")
+    output.panel_kind = 'details'
+    output.header_title_width = _text_width(draw, title.upper(), _font(39, bold=True))
+    return output
