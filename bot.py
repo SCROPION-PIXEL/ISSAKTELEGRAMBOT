@@ -23,6 +23,7 @@ from developer_access import is_developer, developer_id
 from member_info import member_info, record_join
 from blocked_terms import add_term, match_term, first_notice
 import subscriptions
+import peer_deals
 from currency import CurrencyBot
 from supporters import verified_supporter, mark_ranking_supporters, supporter_verification
 from economy import pending_referrer, qualify_referral_record, daily_reward_amount, ranking_exclusion_sql
@@ -6000,6 +6001,15 @@ async def payment_support_command(update, context):
 async def stars_checkout(update, context):
     query = update.pre_checkout_query
     valid = subscriptions.valid_order(query.invoice_payload, query.from_user.id, query.currency, query.total_amount)
+    if valid:
+        with subscriptions.db() as con:
+            deal=con.execute('SELECT chat_id FROM peer_deals WHERE payload=?',(query.invoice_payload,)).fetchone()
+        if deal:
+            try:
+                member,own=await asyncio.wait_for(asyncio.gather(context.bot.get_chat_member(deal['chat_id'],query.from_user.id),context.bot.get_chat_member(deal['chat_id'],context.bot.id)),timeout=7)
+                valid=member.status==ChatMemberStatus.OWNER and own.status==ChatMemberStatus.ADMINISTRATOR
+            except (TelegramError,TimeoutError):
+                valid=False
     await query.answer(ok=valid, error_message=None if valid else 'This order is invalid or expired. Please reopen Plans.')
 
 
@@ -6011,7 +6021,9 @@ async def stars_payment(update, context):
         logger.exception('Payment requires manual reconciliation')
         await update.effective_message.reply_text('Your payment needs review. Please use /paysupport with your receipt. Do not pay again.')
         return
-    await update.effective_message.reply_text('Payment confirmed. Open Plans to attach your group. Existing group connections remain active within your plan limit.', reply_markup=plans_keyboard())
+    current=subscriptions.status(update.effective_user.id)
+    message='🤝 Custom payment confirmed. Your agreed access is active and your requested group is connected. Open Plans → Peer-to-Peer to view the deal.' if current.get('custom') else 'Payment confirmed. Open Plans to attach your group. Existing group connections remain active within your plan limit.'
+    await update.effective_message.reply_text(message, reply_markup=plans_keyboard())
 
 
 async def subscription_guard(update, context):
@@ -6055,6 +6067,8 @@ def countdown_panel(account, now=None):
             message += '<b>Your trial ends in five minutes or less.</b> Choose a plan before it ends to avoid a pause in group access.\n\n'
     else:
         plan = account['plan']
+        if account.get('custom'):
+            message += '🤝 <b>You’re on a negotiated Peer-to-Peer deal.</b> Open Plans → Peer-to-Peer to discuss another duration, feature bundle or renewal with the owner. Standard plans are also available below.\n\n'
         message += f'Keep your group connected with <b>{plan.title()}</b>.\n⭐ <b>{subscriptions.price(plan,1):,}</b> / 30 days\n⭐ <b>{subscriptions.price(plan,6):,}</b> / 6 months\n\n'
         if account['urgent']:
             message += '<b>Renew before expiry to keep your group’s tools available.</b> Your group records are retained if access pauses.\n\n'

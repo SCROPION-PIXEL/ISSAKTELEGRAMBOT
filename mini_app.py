@@ -23,6 +23,7 @@ from telegram.error import TelegramError
 from supporters import verified_supporter, mark_ranking_supporters
 from developer_access import is_developer
 import subscriptions
+import peer_deals
 from telegram import LabeledPrice
 from economy import member_message_periods, member_claim_streak, claim_streak_leaderboard, chatter_period_leaderboard, chatter_period_rank, member_rank
 from cashout_store import initialize_cashouts, reserve_cashout, mark_cashout_notified, release_undelivered_cashout, CashoutError, CASHOUT_METHODS
@@ -450,6 +451,8 @@ async def dashboard_data(chat_id: int, user: dict) -> dict:
         "is_owner": member.status == ChatMemberStatus.OWNER,
         "is_developer": is_developer(user["id"]),
         "plan": subscriptions.group_plan(chat_id),
+        "plan_features": {name: subscriptions.feature(chat_id,name) for name in peer_deals.FEATURES},
+        "is_subscription_owner": peer_deals.is_owner(user['id']),
         "can_grant": member.status == ChatMemberStatus.OWNER or (
             member.status == ChatMemberStatus.ADMINISTRATOR and admin_permission(chat_id, user["id"], "command:grant")),
         "can_claim": (member.status not in ADMIN_STATUSES or admin_permission(chat_id, user["id"], "benefit:claims")) and (
@@ -539,7 +542,94 @@ class ReminderChoice(AuthPayload):
 async def plans_status(payload: AuthPayload):
     user = authenticated_user(payload.init_data)
     subscriptions.reminders(user['id'], subscriptions.status(user['id'])['reminders'])
-    return {'plans': subscriptions.PLANS, 'account': subscriptions.status(user['id'])}
+    return {'plans': subscriptions.PLANS, 'account': subscriptions.status(user['id']), 'peer_owner': peer_deals.is_owner(user['id'])}
+
+
+class PeerRequest(AuthPayload):
+    chat_id: StrictInt
+    days: StrictInt
+    notes: str = ''
+
+
+class PeerOffer(AuthPayload):
+    deal_id: str
+    plan: str
+    days: StrictInt
+    group_limit: StrictInt
+    features: list[str]
+    amount: StrictInt
+    complimentary: bool = False
+
+
+class PeerInvoice(AuthPayload):
+    deal_id: str
+
+
+async def verify_deal_group(chat_id,user_id):
+    if chat_id >= 0:
+        raise HTTPException(400,'Enter a negative group ID.')
+    try:
+        async with Bot(BOT_TOKEN) as telegram:
+            member=await telegram.get_chat_member(chat_id,user_id)
+            bot_user=await telegram.get_me()
+            own=await telegram.get_chat_member(chat_id,bot_user.id)
+    except TelegramError:
+        raise HTTPException(400,'Add the bot to the group as an administrator first, then retry.')
+    if member.status!=ChatMemberStatus.OWNER or own.status!=ChatMemberStatus.ADMINISTRATOR:
+        raise HTTPException(403,'The subscriber must be the group owner and the bot must be a group administrator.')
+
+
+@app.post('/api/plans/p2p')
+async def peer_list(payload: AuthPayload):
+    user=authenticated_user(payload.init_data)
+    return {'owner':peer_deals.is_owner(user['id']),'deals':peer_deals.list_deals(user['id']),'features':peer_deals.FEATURES}
+
+
+@app.post('/api/plans/p2p/request')
+async def peer_request(payload: PeerRequest):
+    user=authenticated_user(payload.init_data)
+    await verify_deal_group(payload.chat_id,user['id'])
+    try: result=peer_deals.request(user,payload.chat_id,payload.days,payload.notes.strip())
+    except ValueError as error: raise HTTPException(400,str(error))
+    result['notified']=False
+    try:
+        async with Bot(BOT_TOKEN) as telegram:
+            await telegram.send_message(peer_deals.OWNER_ID,'🤝 NEW CUSTOM DEAL REQUEST\n\n'+result['message']+'\n\nOpen /plans → Owner · Peer-to-Peer to quote or grant access.')
+        result['notified']=True
+    except TelegramError:
+        pass
+    return result
+
+
+@app.post('/api/plans/p2p/offer')
+async def peer_offer(payload: PeerOffer):
+    user=authenticated_user(payload.init_data)
+    if not peer_deals.is_owner(user['id']): raise HTTPException(403,'Only the bot owner can quote or grant custom deals.')
+    try: deal=peer_deals.get(payload.deal_id)
+    except ValueError as error: raise HTTPException(400,str(error))
+    await verify_deal_group(deal['chat_id'],deal['user_id'])
+    try: result=peer_deals.offer(user['id'],payload.deal_id,payload.plan,payload.days,payload.group_limit,payload.features,payload.amount,payload.complimentary)
+    except ValueError as error: raise HTTPException(400,str(error))
+    notified=False
+    try:
+        async with Bot(BOT_TOKEN) as telegram:
+            status='Complimentary access granted' if payload.complimentary else 'Your negotiated Stars quote is ready'
+            await telegram.send_message(deal['user_id'],f'🤝 {status}\n\nReference: {deal["id"]}\nTier: {payload.plan.title()}\nDuration added: {payload.days} days\nGroup limit: {payload.group_limit}\nPrice: ⭐ {payload.amount:,}\n\nOpen /plans → Peer-to-Peer to review the exact features and terms. Paid quotes activate only after successful payment.')
+        notified=True
+    except TelegramError:
+        pass
+    return {'deal':result,'notified':notified}
+
+
+@app.post('/api/plans/p2p/invoice')
+async def peer_invoice(payload: PeerInvoice):
+    user=authenticated_user(payload.init_data)
+    try: deal=peer_deals.invoice(payload.deal_id,user['id'])
+    except ValueError as error: raise HTTPException(400,str(error))
+    await verify_deal_group(deal['chat_id'],user['id'])
+    async with Bot(BOT_TOKEN) as telegram:
+        url=await telegram.create_invoice_link(title=f'GC Custom · {deal["days"]} days',description=f'{deal["plan"].title()} custom access. {deal["group_limit"]} group(s). Ref: {deal["id"]}. Review feature bundles in Peer-to-Peer before paying. Prepaid, no automatic renewal.',payload=deal['payload'],provider_token='',currency='XTR',prices=[LabeledPrice('Negotiated access',deal['amount'])])
+    return {'url':url}
 
 
 @app.post('/api/plans/invoice')

@@ -1,5 +1,6 @@
 """Server-owned Stars orders and group entitlements; no customer secrets stored."""
 import os
+import json
 import secrets
 import sqlite3
 import time
@@ -32,6 +33,8 @@ def db():
         CREATE TABLE IF NOT EXISTS countdown_deliveries(user_id INTEGER NOT NULL,expires INTEGER NOT NULL,slot TEXT NOT NULL,sent_at INTEGER NOT NULL,PRIMARY KEY(user_id,expires,slot));
         CREATE TABLE IF NOT EXISTS group_trial_history(chat_id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL,started INTEGER NOT NULL,expires INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS subscription_migrations(name TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS peer_deals(id TEXT PRIMARY KEY,user_id INTEGER NOT NULL,name TEXT NOT NULL,username TEXT NOT NULL,chat_id INTEGER NOT NULL,requested_days INTEGER NOT NULL,notes TEXT NOT NULL,created INTEGER NOT NULL,status TEXT NOT NULL DEFAULT 'requested',plan TEXT,days INTEGER,group_limit INTEGER,features TEXT,amount INTEGER,payload TEXT UNIQUE,owner_id INTEGER,updated INTEGER);
+        CREATE TABLE IF NOT EXISTS peer_entitlements(user_id INTEGER PRIMARY KEY,deal_id TEXT NOT NULL,group_limit INTEGER NOT NULL,features TEXT NOT NULL,expires INTEGER NOT NULL,days INTEGER NOT NULL);
         INSERT OR IGNORE INTO group_trial_history(chat_id,user_id,started,expires)
         SELECT g.chat_id,g.user_id,CASE WHEN a.plan='trial' THEN a.expires-3600 ELSE 0 END,CASE WHEN a.plan='trial' THEN a.expires ELSE 0 END
         FROM customer_groups g JOIN customer_access a USING(user_id)
@@ -47,9 +50,15 @@ def status(user_id):
     with db() as con:
         row = con.execute('SELECT * FROM customer_access WHERE user_id=?', (user_id,)).fetchone()
         groups = [r[0] for r in con.execute('SELECT chat_id FROM customer_groups WHERE user_id=?', (user_id,))]
+        custom = con.execute('SELECT * FROM peer_entitlements WHERE user_id=?', (user_id,)).fetchone()
     result = dict(row) if row else {'user_id': user_id, 'plan': None, 'expires': 0, 'trial_used': 0, 'reminders': 1}
     result.update(groups=groups, active=result['expires'] > int(time.time()))
+    result['custom'] = dict(custom) if custom and custom['expires'] == result['expires'] else None
     return result
+
+def group_limit(con, row):
+    custom = con.execute('SELECT group_limit FROM peer_entitlements WHERE user_id=? AND expires=?', (row['user_id'],row['expires'])).fetchone()
+    return custom[0] if custom else 1 if row['plan'] == 'trial' else PLANS[row['plan']]['groups']
 
 def group_plan(chat_id):
     if legacy(chat_id):
@@ -58,7 +67,7 @@ def group_plan(chat_id):
         row = con.execute('SELECT a.plan,a.expires,a.user_id FROM customer_groups g JOIN customer_access a USING(user_id) WHERE g.chat_id=?', (chat_id,)).fetchone()
         if not row or row['expires'] <= time.time():
             return None
-        limit = 1 if row['plan'] == 'trial' else PLANS[row['plan']]['groups']
+        limit = group_limit(con,row)
         eligible = [r[0] for r in con.execute('SELECT chat_id FROM customer_groups WHERE user_id=? ORDER BY chat_id LIMIT ?', (row['user_id'],limit))]
     return row['plan'] if chat_id in eligible else None
 
@@ -79,6 +88,8 @@ def price(plan, months):
 def create_order(user_id, plan, months):
     amount = price(plan, months)
     current = status(user_id)
+    if len(current['groups']) > PLANS[plan]['groups']:
+        raise ValueError('Disconnect extra groups before buying this standard plan, or request a custom deal.')
     if current['active'] and current['plan'] in PLANS and list(PLANS).index(plan) < list(PLANS).index(current['plan']):
         raise ValueError('Downgrades are available after your current plan expires.')
     payload = 'gc:' + secrets.token_urlsafe(24)
@@ -89,7 +100,17 @@ def create_order(user_id, plan, months):
 def valid_order(payload, user_id, currency, amount):
     with db() as con:
         row = con.execute('SELECT * FROM star_orders WHERE payload=?', (payload,)).fetchone()
-    return bool(row and not row['paid'] and row['user_id'] == user_id and currency == 'XTR' and row['amount'] == amount and time.time()-row['created'] < 3600)
+    valid = bool(row and not row['paid'] and row['user_id'] == user_id and currency == 'XTR' and row['amount'] == amount and time.time()-row['created'] < 3600)
+    if valid and row['months'] == 0:
+        import peer_deals
+        return peer_deals.valid_invoice(payload,user_id,currency,amount) is True
+    if valid:
+        current=status(user_id)
+        if len(current['groups'])>PLANS[row['plan']]['groups']:
+            return False
+        if current['active'] and current['plan'] in PLANS and list(PLANS).index(row['plan'])<list(PLANS).index(current['plan']):
+            return False
+    return valid
 
 def fulfil(payload, user_id, currency, amount, charge):
     with db() as con:
@@ -101,10 +122,22 @@ def fulfil(payload, user_id, currency, amount, charge):
             if row['charge'] != charge:
                 raise ValueError('Order already has a different payment.')
             return False
+        deal = con.execute('SELECT * FROM peer_deals WHERE payload=?', (payload,)).fetchone()
+        if deal:
+            if deal['status'] != 'quoted':
+                raise ValueError('This custom deal is no longer available.')
+            import peer_deals
+            peer_deals.activate(con,deal)
+            con.execute("UPDATE peer_deals SET status='paid',updated=? WHERE id=?", (int(time.time()),deal['id']))
+            con.execute('UPDATE star_orders SET paid=1,charge=? WHERE payload=?', (charge,payload))
+            return True
+        if row['months'] not in (1,6):
+            raise ValueError('The negotiated quote has been replaced or cancelled.')
         old = con.execute('SELECT expires,plan FROM customer_access WHERE user_id=?', (user_id,)).fetchone()
         now = int(time.time())
         base = max(now, old['expires']) if old and old['plan'] in PLANS else now
         con.execute('INSERT INTO customer_access(user_id,plan,expires) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET plan=excluded.plan,expires=excluded.expires', (user_id,row['plan'],base+row['months']*30*86400))
+        con.execute('DELETE FROM peer_entitlements WHERE user_id=?', (user_id,))
         con.execute('UPDATE star_orders SET paid=1,charge=? WHERE payload=?', (charge,payload))
         con.execute('INSERT INTO countdown_cycles VALUES(?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET started=excluded.started,months=excluded.months,expires=excluded.expires', (user_id,now,row['months'],base+row['months']*30*86400))
     return True
@@ -131,7 +164,7 @@ def attach(user_id, chat_id, trial=False):
         assigned = con.execute('SELECT user_id FROM customer_groups WHERE chat_id=?', (chat_id,)).fetchone()
         if assigned and assigned[0] != user_id:
             raise ValueError('This group is attached to another customer. Contact payment support.')
-        limit = 1 if row['plan'] == 'trial' else PLANS[row['plan']]['groups']
+        limit = group_limit(con,row)
         count = con.execute('SELECT COUNT(*) FROM customer_groups WHERE user_id=?', (user_id,)).fetchone()[0]
         if not assigned and count >= limit:
             raise ValueError('Your plan’s group limit has been reached.')
@@ -193,7 +226,8 @@ def countdown_due(now=None):
                     if elapsed >= interval:
                         slot = 'period-'+str(elapsed//interval)
             if slot and not con.execute('SELECT 1 FROM countdown_deliveries WHERE user_id=? AND expires=? AND slot=?', (account['user_id'],account['expires'],slot)).fetchone():
-                due.append({**account,'started':cycle['started'],'months':cycle['months'],'slot':slot,'urgent':urgent})
+                custom = con.execute('SELECT * FROM peer_entitlements WHERE user_id=? AND expires=?', (account['user_id'],account['expires'])).fetchone()
+                due.append({**account,'custom':dict(custom) if custom else None,'started':cycle['started'],'months':cycle['months'],'slot':slot,'urgent':urgent})
         return due
 
 def claim_countdown(account):
@@ -212,4 +246,9 @@ def retry_countdown(account):
 
 def feature(chat_id, name):
     plan = group_plan(chat_id)
+    if plan and plan != 'legacy':
+        with db() as con:
+            custom = con.execute('SELECT p.features FROM peer_entitlements p JOIN customer_groups g USING(user_id) JOIN customer_access a USING(user_id) WHERE g.chat_id=? AND p.expires=a.expires', (chat_id,)).fetchone()
+        if custom:
+            return name in json.loads(custom[0])
     return plan in ('legacy','trial','pro') or (plan == 'plus' and name != 'advanced') or (plan == 'hobby' and name == 'basic')
