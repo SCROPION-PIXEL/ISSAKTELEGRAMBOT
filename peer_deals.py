@@ -105,3 +105,36 @@ def invoice(deal_id,user_id):
         if not deal or deal['user_id']!=user_id or deal['status']!='quoted': raise ValueError('No payable quote is available for your account.')
         con.execute('UPDATE star_orders SET created=? WHERE payload=? AND paid=0',(int(time.time()),deal['payload']))
         return dict(deal)
+
+def cancel(actor_id,deal_id):
+    with s.db() as con:
+        con.execute('BEGIN IMMEDIATE')
+        row=con.execute('SELECT * FROM peer_deals WHERE id=?',(deal_id,)).fetchone()
+        if not row: raise ValueError('Request not found.')
+        if not is_owner(actor_id) and actor_id!=row['user_id']:
+            raise PermissionError('You can only cancel your own request.')
+        if row['status']=='cancelled': return {'deal':dict(row),'changed':False}
+        if row['status'] not in ('requested','quoted'):
+            raise ValueError('Only pending requests and unpaid quotes can be cancelled. For a paid deal, use /paysupport.')
+        paid=con.execute('SELECT paid FROM star_orders WHERE payload=?',(row['payload'],)).fetchone()
+        if paid and paid[0]: raise ValueError('Payment is already confirmed. Use /paysupport instead.')
+        con.execute("UPDATE peer_deals SET status='cancelled',updated=? WHERE id=?",(int(time.time()),deal_id))
+        con.execute('INSERT INTO peer_cancellations VALUES(?,?,?)',(deal_id,actor_id,int(time.time())))
+        return {'deal':dict(con.execute('SELECT * FROM peer_deals WHERE id=?',(deal_id,)).fetchone()),'changed':True}
+
+def cancelled_payment(payload,user_id,currency,amount):
+    with s.db() as con:
+        row=con.execute("SELECT o.user_id,o.amount,o.paid FROM star_orders o JOIN peer_deals d USING(payload) WHERE o.payload=? AND d.status='cancelled'",(payload,)).fetchone()
+    return bool(row and not row['paid'] and row['user_id']==user_id and currency=='XTR' and row['amount']==amount)
+
+def begin_cancel_refund(charge,user_id,payload):
+    with s.db() as con:
+        con.execute('BEGIN IMMEDIATE')
+        old=con.execute('SELECT status FROM peer_cancel_refunds WHERE charge=?',(charge,)).fetchone()
+        if old: return old[0]
+        con.execute("INSERT INTO peer_cancel_refunds VALUES(?,?,?,'pending',?)",(charge,user_id,payload,int(time.time())))
+    return 'new'
+
+def finish_cancel_refund(charge,success):
+    with s.db() as con:
+        con.execute('UPDATE peer_cancel_refunds SET status=? WHERE charge=?',('refunded' if success else 'needs_review',charge))

@@ -6013,11 +6013,28 @@ async def stars_checkout(update, context):
     await query.answer(ok=valid, error_message=None if valid else 'This order is invalid or expired. Please reopen Plans.')
 
 
+async def refund_cancelled_payment(update,context,payment):
+    state=peer_deals.begin_cancel_refund(payment.telegram_payment_charge_id,update.effective_user.id,payment.invoice_payload)
+    refunded=state=='refunded'
+    if state=='new':
+        try:
+            refunded=bool(await context.bot.refund_star_payment(user_id=update.effective_user.id,telegram_payment_charge_id=payment.telegram_payment_charge_id))
+        except TelegramError:
+            logger.exception('Late payment for cancelled request requires refund review')
+            refunded=False
+        peer_deals.finish_cancel_refund(payment.telegram_payment_charge_id,refunded)
+    message='Your payment arrived after the request was cancelled. The Stars payment has been refunded; no new access was activated.' if refunded else 'Your payment arrived after the request was cancelled. No new access was activated, and the refund needs review. Please use /paysupport with your receipt; do not pay again.'
+    await update.effective_message.reply_text(message)
+
+
 async def stars_payment(update, context):
     payment = update.effective_message.successful_payment
     try:
         subscriptions.fulfil(payment.invoice_payload, update.effective_user.id, payment.currency, payment.total_amount, payment.telegram_payment_charge_id)
     except (ValueError, sqlite3.IntegrityError):
+        if peer_deals.cancelled_payment(payment.invoice_payload,update.effective_user.id,payment.currency,payment.total_amount):
+            await refund_cancelled_payment(update,context,payment)
+            return
         logger.exception('Payment requires manual reconciliation')
         await update.effective_message.reply_text('Your payment needs review. Please use /paysupport with your receipt. Do not pay again.')
         return

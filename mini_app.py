@@ -632,6 +632,23 @@ async def peer_invoice(payload: PeerInvoice):
     return {'url':url}
 
 
+@app.post('/api/plans/p2p/cancel')
+async def peer_cancel(payload: PeerInvoice):
+    user=authenticated_user(payload.init_data)
+    try: result=peer_deals.cancel(user['id'],payload.deal_id)
+    except PermissionError as error: raise HTTPException(403,str(error))
+    except ValueError as error: raise HTTPException(400,str(error))
+    deal=result['deal']
+    recipient=deal['user_id'] if peer_deals.is_owner(user['id']) else peer_deals.OWNER_ID
+    if result['changed'] and recipient!=user['id']:
+        try:
+            async with Bot(BOT_TOKEN) as telegram:
+                await telegram.send_message(recipient,f'🤝 CUSTOM REQUEST CANCELLED\n\nReference: {deal["id"]}\nGroup: {deal["chat_id"]}\nCancelled by: {"bot owner" if peer_deals.is_owner(user["id"]) else "subscriber"}\n\nThis unpaid request is closed. Its payment link is no longer valid. Existing subscriptions remain unchanged.')
+        except TelegramError:
+            pass
+    return result
+
+
 @app.post('/api/plans/invoice')
 async def plans_invoice(payload: PlanPurchase):
     user = authenticated_user(payload.init_data)

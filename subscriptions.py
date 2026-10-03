@@ -35,6 +35,8 @@ def db():
         CREATE TABLE IF NOT EXISTS subscription_migrations(name TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS peer_deals(id TEXT PRIMARY KEY,user_id INTEGER NOT NULL,name TEXT NOT NULL,username TEXT NOT NULL,chat_id INTEGER NOT NULL,requested_days INTEGER NOT NULL,notes TEXT NOT NULL,created INTEGER NOT NULL,status TEXT NOT NULL DEFAULT 'requested',plan TEXT,days INTEGER,group_limit INTEGER,features TEXT,amount INTEGER,payload TEXT UNIQUE,owner_id INTEGER,updated INTEGER);
         CREATE TABLE IF NOT EXISTS peer_entitlements(user_id INTEGER PRIMARY KEY,deal_id TEXT NOT NULL,group_limit INTEGER NOT NULL,features TEXT NOT NULL,expires INTEGER NOT NULL,days INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS peer_cancellations(deal_id TEXT PRIMARY KEY,actor_id INTEGER NOT NULL,created INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS peer_cancel_refunds(charge TEXT PRIMARY KEY,user_id INTEGER NOT NULL,payload TEXT NOT NULL,status TEXT NOT NULL,created INTEGER NOT NULL);
         INSERT OR IGNORE INTO group_trial_history(chat_id,user_id,started,expires)
         SELECT g.chat_id,g.user_id,CASE WHEN a.plan='trial' THEN a.expires-3600 ELSE 0 END,CASE WHEN a.plan='trial' THEN a.expires ELSE 0 END
         FROM customer_groups g JOIN customer_access a USING(user_id)
