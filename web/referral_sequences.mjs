@@ -3,8 +3,8 @@ export function referralGraph(records) {
   const people = new Map(), children = new Map(), parent = new Map();
   for (const r of records) {
     const from = r.referrer_id, to = r.referee_id;
-    if (!people.has(from)) people.set(from, {id:from, name:r.referrer_name || `Member ${from}`});
-    people.set(to, {id:to, name:r.invited_username ? '@'+r.invited_username : r.invited_name || r.referee_name || `Member ${to}`});
+    if (!people.has(from)) people.set(from, {id:from, name:(r.referrer_name || `Member ${from}`)+(r.referrer_supporter?' ★':'')});
+    people.set(to, {id:to, name:(r.invited_username ? '@'+r.invited_username : r.invited_name || r.referee_name || `Member ${to}`)+(r.supporter?' ★':'')});
     if (!children.has(from)) children.set(from, []);
     children.get(from).push(r);
     parent.set(to, r);
