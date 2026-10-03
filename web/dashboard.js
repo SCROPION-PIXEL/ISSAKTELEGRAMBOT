@@ -41,7 +41,9 @@ function decorateProfile(){
 async function loadStaff(){
  document.querySelectorAll('[data-staff-ui]').forEach(n=>n.remove());
  if(!state.data.is_admin && !state.data.is_developer)return;
- const data=await api('/api/staff');
+ const staffGroupId=state.data.group.id;
+ const data=await api('/api/staff',{chat_id:staffGroupId});
+ if(state.data.group.id!==staffGroupId)return;
  const tab=el('button',data.role==='developer'?'Developer':data.role==='owner'?'Owner':'Admin');tab.dataset.view='staff';tab.dataset.staffUi='true';$('#nav').append(tab);
  const section=el('section','');section.id='staff';section.dataset.staffUi='true';section.hidden=true;
  const heading=el('h2',data.role==='developer'?'Developer control centre':data.role==='owner'?'Owner dashboard':'Admin dashboard');
@@ -53,7 +55,8 @@ async function loadStaff(){
  const controls=el('div','');controls.className='my-commands';controls.hidden=true;
  const overview=el('div','');overview.className='staff-overview';
  const accessPanel=el('div','');accessPanel.className='staff-access';accessPanel.hidden=true;
- function showStaffTab(view){controls.hidden=view!=='commands';overview.hidden=view!=='overview';accessPanel.hidden=view!=='access';for(const [button,key]of [[overviewButton,'overview'],[commandsButton,'commands'],[accessButton,'access']]){button.classList.toggle('active',view===key);button.setAttribute('aria-pressed',String(view===key));}}
+ let walletTools={panels:[],buttons:[]};
+ function showStaffTab(view){controls.hidden=view!=='commands';overview.hidden=view!=='overview';accessPanel.hidden=view!=='access';for(const [index,panel]of walletTools.panels.entries()){panel.hidden=walletTools.buttons[index].dataset.walletView!==view;}for(const [button,key]of [[overviewButton,'overview'],[commandsButton,'commands'],[accessButton,'access'],...walletTools.buttons.map(button=>[button,button.dataset.walletView])]){button.classList.toggle('active',view===key);button.setAttribute('aria-pressed',String(view===key));}}
  overviewButton.onclick=()=>showStaffTab('overview');commandsButton.onclick=()=>showStaffTab('commands');accessButton.onclick=()=>showStaffTab('access');showStaffTab('overview');
  const filter=document.createElement('input');filter.type='search';filter.placeholder='Find a command';filter.setAttribute('aria-label','Search your commands');controls.append(filter);
  const commandList=el('div','');commandList.className='command-list';controls.append(commandList);
@@ -89,7 +92,8 @@ async function loadStaff(){
  }
  accessPanel.append(el('h2','Admin access and benefits'));
  try{const access=await api('/api/staff/access');const select=document.createElement('select');select.setAttribute('aria-label','Select an administrator');select.append(el('option','Choose an admin'));select.firstChild.value='';for(const admin of access.admins){const option=el('option',admin.name+(admin.supporter?' ★':'')+' · '+(admin.developer?'Developer':admin.role));option.value=admin.id;select.append(option);}const settings=el('div','');accessPanel.append(select,settings);select.onchange=()=>{settings.replaceChildren();const admin=access.admins.find(a=>a.id===Number(select.value));if(!admin)return;settings.append(el('p',admin.developer?'Developer-managed access. These controls cannot override the developer identity.':access.can_edit?'Changes apply to this selected account in this group.':'Read-only. The owner or developer manages admin access.'));for(const capability of access.capabilities){const label=el('label',capability.label+' '),checkbox=document.createElement('input');checkbox.type='checkbox';const protectedCommand=admin.role==='creator'&&capability.key.startsWith('command:');checkbox.checked=admin.developer&&capability.key.startsWith('command:')||protectedCommand||admin.permissions[capability.key];checkbox.disabled=!access.can_edit||admin.developer||protectedCommand;checkbox.onchange=async()=>{const value=checkbox.checked;checkbox.disabled=true;try{await api('/api/staff/access/permission',{target_id:admin.id,capability:capability.key,enabled:value});admin.permissions[capability.key]=value;toast('Permission saved.');}catch(e){checkbox.checked=!value;toast(e.message);}finally{checkbox.disabled=false;}};label.append(checkbox);settings.append(label);}};}catch(error){accessPanel.append(el('p',error.message));}
- for(const child of [...section.children])if(![heading,intro,staffTabs,controls,overview,accessPanel].includes(child))overview.append(child);
+ if(['owner','developer'].includes(data.role)){const module=await import('/assets/wallet-tools.mjs?v=1');walletTools=module.setup({api:(path,extra={})=>api(path,{...extra,chat_id:staffGroupId}),el,toast,tabs:staffTabs,section,showTab:showStaffTab,canUse:command=>data.commands.some(c=>c.name===command)});}
+ for(const child of [...section.children])if(![heading,intro,staffTabs,controls,overview,accessPanel,...walletTools.panels].includes(child))overview.append(child);
  $('#app').append(section);
  decorateNavigation();
  const launch=(tg?.initDataUnsafe?.start_param||'').match(/^info_(-?\d+)_(\d+)_(warn|mute|ban)$/);
