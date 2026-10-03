@@ -2520,7 +2520,7 @@ async def me_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
             rating_score,
             member_rank(chat_id, user.id, "chatters", excluded_ids=await ranking_excluded_admins(chat_id, context)),
             avatar,
-            animated=True,
+            animated=False,
         ),
     )
 
@@ -3596,6 +3596,8 @@ async def info_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     def stamp(value):
         return datetime.fromtimestamp(value, timezone.utc).strftime("%d %b %Y · %H:%M UTC") if value else "Not recorded"
     username = "@" + details["username"] if details["username"] else "Not set"
+    if details.get("supporter"):
+        username += " ★"
     text = (f"<b>MEMBER INFO</b>\n\nID: <code>{details['id']}</code>\nName: {escape(details['name'])}\n"
             f"Username: {escape(username)}\nStatus: {escape(details['status'])}\nWarnings: {details['warns']}/3\n"
             f"Joined: {stamp(details['joined_at'])}\nLanguage: {escape(details['language'] or 'Not available')}\n"

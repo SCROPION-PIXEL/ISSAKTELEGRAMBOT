@@ -20,7 +20,7 @@ from pydantic import BaseModel
 from telegram import Bot
 from telegram.constants import ChatMemberStatus
 from telegram.error import TelegramError
-from supporters import verified_supporter, mark_ranking_supporters
+from supporters import verified_supporter, mark_ranking_supporters, mark_panel_supporters
 from developer_access import is_developer
 import subscriptions
 import peer_deals
@@ -152,7 +152,10 @@ async def developer_account_review(payload: GroupPayload):
     if not is_developer(user["id"]):
         raise HTTPException(403, "Developer access only.")
     await require_group_member(payload.chat_id, user)
-    return {"cases": possible_multiple_accounts(DATABASE_PATH, payload.chat_id)}
+    cases = possible_multiple_accounts(DATABASE_PATH, payload.chat_id)
+    async with Bot(BOT_TOKEN) as telegram_bot:
+        await mark_panel_supporters(telegram_bot, [account for case in cases for account in case['accounts']])
+    return {"cases": cases}
 
 
 @app.post("/api/developer")
@@ -164,8 +167,11 @@ async def developer_dashboard(payload: GroupPayload):
     await require_group_member(payload.chat_id, user)
     async with Bot(BOT_TOKEN) as bot:
         admins = await bot.get_chat_administrators(payload.chat_id)
+        supporter_entries = [{'user_id': entry.user.id} for entry in admins if not entry.user.is_bot]
+        await mark_panel_supporters(bot, supporter_entries)
+        supporter_statuses = {entry['user_id']: entry['supporter'] for entry in supporter_entries}
     capabilities = [("command:" + name, "/" + name) for name in moderation.PERMISSION_COMMANDS] + [("benefit:" + key, label) for key, label in moderation.BENEFIT_OPTIONS]
-    return {"admins": [{"id": entry.user.id, "name": entry.user.full_name, "role": entry.status, "permissions": {key: admin_permission(payload.chat_id, entry.user.id, key, key.startswith("command:") and key.split(":",1)[1] not in moderation.OWNER_CAPABILITIES) for key, _ in capabilities}} for entry in admins if not entry.user.is_bot], "capabilities": [{"key": key, "label": label} for key, label in capabilities]}
+    return {"admins": [{"id": entry.user.id, "name": entry.user.full_name, "supporter": supporter_statuses.get(entry.user.id, False), "role": entry.status, "permissions": {key: admin_permission(payload.chat_id, entry.user.id, key, key.startswith("command:") and key.split(":",1)[1] not in moderation.OWNER_CAPABILITIES) for key, _ in capabilities}} for entry in admins if not entry.user.is_bot], "capabilities": [{"key": key, "label": label} for key, label in capabilities]}
 
 
 @app.post("/api/developer/permission")
@@ -205,7 +211,10 @@ async def customer_account_review(payload: GroupPayload):
         raise HTTPException(403, 'Only the group owner can review sensitive account evidence.')
     if not subscriptions.feature(payload.chat_id, 'advanced'):
         raise HTTPException(403, 'Pro is required for advanced account reviews.')
-    return {'cases': possible_multiple_accounts(DATABASE_PATH, payload.chat_id)}
+    cases = possible_multiple_accounts(DATABASE_PATH, payload.chat_id)
+    async with Bot(BOT_TOKEN) as telegram_bot:
+        await mark_panel_supporters(telegram_bot, [account for case in cases for account in case['accounts']])
+    return {'cases': cases}
 
 
 @app.post("/api/staff/access")
@@ -217,7 +226,10 @@ async def staff_access(payload: GroupPayload):
     capabilities=[("command:"+name,"/"+name) for name in moderation.PERMISSION_COMMANDS]+[("benefit:"+key,label) for key,label in moderation.BENEFIT_OPTIONS]
     async with Bot(BOT_TOKEN) as telegram_bot:
         admins=await telegram_bot.get_chat_administrators(payload.chat_id)
-    return {"can_edit":can_edit,"admins":[{"id":entry.user.id,"name":entry.user.full_name,"role":entry.status,"developer":is_developer(entry.user.id),"permissions":{key:admin_permission(payload.chat_id,entry.user.id,key,key.startswith("command:") and key.split(":",1)[1] not in moderation.OWNER_CAPABILITIES) for key,_ in capabilities}} for entry in admins if not entry.user.is_bot],"capabilities":[{"key":key,"label":label} for key,label in capabilities]}
+        supporter_entries = [{'user_id': entry.user.id} for entry in admins if not entry.user.is_bot]
+        await mark_panel_supporters(telegram_bot, supporter_entries)
+        supporter_statuses = {entry['user_id']: entry['supporter'] for entry in supporter_entries}
+    return {"can_edit":can_edit,"admins":[{"id":entry.user.id,"name":entry.user.full_name,"supporter":supporter_statuses.get(entry.user.id,False),"role":entry.status,"developer":is_developer(entry.user.id),"permissions":{key:admin_permission(payload.chat_id,entry.user.id,key,key.startswith("command:") and key.split(":",1)[1] not in moderation.OWNER_CAPABILITIES) for key,_ in capabilities}} for entry in admins if not entry.user.is_bot],"capabilities":[{"key":key,"label":label} for key,label in capabilities]}
 
 
 @app.post("/api/staff/access/permission")
@@ -264,6 +276,9 @@ async def staff_dashboard(payload: GroupPayload):
         for record in referrals:
             record["claims"] = database.execute("SELECT COUNT(*) FROM daily_claims WHERE chat_id=? AND user_id=? AND claimed_on>=date(?,'unixepoch')", (payload.chat_id, record["referee_id"], record["created_at"])).fetchone()[0]
             record["messages"] = database.execute("SELECT COALESCE(SUM(message_count),0) FROM member_message_days WHERE chat_id=? AND user_id=? AND activity_date>=date(?,'unixepoch')", (payload.chat_id, record["referee_id"], record["created_at"])).fetchone()[0]
+    async with Bot(BOT_TOKEN) as telegram_bot:
+        await mark_panel_supporters(telegram_bot, referrals, 'referrer_id', 'referrer_supporter')
+        await mark_panel_supporters(telegram_bot, referrals, 'referee_id', 'supporter')
     if not owner:
         admin_menu_names = {c.command for c in moderation.ADMIN_MENU_COMMANDS}
         allowed = [c for c in allowed if c.command not in admin_menu_names or moderation.command_visibility_enabled(payload.chat_id, "admin", c.command)]
@@ -445,6 +460,8 @@ async def dashboard_data(chat_id: int, user: dict) -> dict:
             invite["messages"] = database.execute("SELECT COALESCE(SUM(message_count),0) FROM member_message_days WHERE chat_id=? AND user_id=? AND activity_date>=date(?, 'unixepoch')", (chat_id, invite["referee_id"], invite["created_at"])).fetchone()[0]
     async with Bot(BOT_TOKEN) as telegram_bot:
         await mark_ranking_supporters(telegram_bot, [entry for entries in boards.values() for entry in entries])
+        profile_supporter = await verified_supporter(telegram_bot, user['id'], display_name(user))
+        await mark_panel_supporters(telegram_bot, invites, 'referee_id')
     return {
         "group": {"id": chat_id, "title": title},
         "is_admin": member.status in ADMIN_STATUSES,
@@ -458,7 +475,7 @@ async def dashboard_data(chat_id: int, user: dict) -> dict:
         "can_claim": (member.status not in ADMIN_STATUSES or admin_permission(chat_id, user["id"], "benefit:claims")) and (
             member.status != ChatMemberStatus.ADMINISTRATOR or admin_permission(chat_id, user["id"], "command:claim", True)),
         "me": member_summary(chat_id, user["id"]),
-        "profile": {"name": display_name(user), "username": user.get("username"), "photo_url": user.get("photo_url"), "id": user["id"]},
+        "profile": {"name": display_name(user), "username": user.get("username"), "supporter": profile_supporter, "photo_url": user.get("photo_url"), "id": user["id"]},
         "activity": {**periods, **streak, "total_claims": claims},
         "referrals": {"link": link[0] if link else None, "members": invites},
         "positions": {"points": member_rank(chat_id, user["id"], "points", excluded), "today": chatter_period_rank(chat_id, user["id"], "today", excluded), "month": chatter_period_rank(chat_id, user["id"], "month", excluded), "streak": streak.get("rank")},
@@ -506,7 +523,7 @@ async def cashout(payload: CashoutPayload):
         if not request["notified_at"] and request["status"] == "pending":
             flow = CashoutFlow(DATABASE_PATH, None, None, None, None, None, {})
             try:
-                await bot.send_message(owner.id, flow.summary(request), reply_markup=flow.review_buttons(request))
+                await bot.send_message(owner.id, await flow.verified_summary(bot, request), reply_markup=flow.review_buttons(request))
                 request = mark_cashout_notified(DATABASE_PATH, request["id"], owner.id)
             except TelegramError as error:
                 release_undelivered_cashout(DATABASE_PATH, request["id"])
@@ -582,7 +599,10 @@ async def verify_deal_group(chat_id,user_id):
 @app.post('/api/plans/p2p')
 async def peer_list(payload: AuthPayload):
     user=authenticated_user(payload.init_data)
-    return {'owner':peer_deals.is_owner(user['id']),'deals':peer_deals.list_deals(user['id']),'features':peer_deals.FEATURES}
+    deals = peer_deals.list_deals(user['id'])
+    async with Bot(BOT_TOKEN) as telegram_bot:
+        await mark_panel_supporters(telegram_bot, deals)
+    return {'owner':peer_deals.is_owner(user['id']),'deals':deals,'features':peer_deals.FEATURES}
 
 
 @app.post('/api/plans/p2p/request')

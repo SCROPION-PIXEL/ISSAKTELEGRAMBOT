@@ -35,4 +35,6 @@ async def member_info(telegram_bot,path,chat_id,query):
     uid=resolve_member_id(path,chat_id,query)
     member=await telegram_bot.get_chat_member(chat_id,uid)
     import bot as moderation
-    return {"id":uid,"name":member.user.full_name,"username":member.user.username,"status":str(member.status),"language":member.user.language_code,"warns":moderation.active_warning_count(chat_id,uid),**member_records(path,chat_id,uid)}
+    from supporters import verified_supporter
+    supporter = await verified_supporter(telegram_bot, uid, member.user.full_name)
+    return {"id":uid,"name":member.user.full_name,"username":member.user.username,"supporter":supporter,"status":str(member.status),"language":member.user.language_code,"warns":moderation.active_warning_count(chat_id,uid),**member_records(path,chat_id,uid)}

@@ -161,8 +161,14 @@ class CashoutFlow:
 
     def summary(self, request):
         return (f"CASHOUT #{request['id']}\n\nGroup: {request['chat_id']}\nMember: {request['display_name']}"
-                + (f" (@{request['username']})" if request.get('username') else "")
+                + (f" (@{request['username']}{' ★' if request.get('supporter') else ''})" if request.get('username') else " ★" if request.get('supporter') else "")
                 + f"\nUser ID: {request['user_id']}\nCoins: {request['coins']:,}\nUSD value: ${request['usd_cents']/100:.2f}\nMethod: {LABELS[request['method']]}\nReceiving address:\n{request['address']}\n\nStatus: {request['status'].upper()}")
+
+    async def verified_summary(self, telegram_bot, request):
+        from supporters import verified_supporter
+        presentation = dict(request)
+        presentation['supporter'] = await verified_supporter(telegram_bot, request['user_id'], request['display_name'])
+        return self.summary(presentation)
 
     def review_buttons(self, request):
         if request['status'] == 'pending':
@@ -239,7 +245,7 @@ class CashoutFlow:
             session['stage'] = 'submitted'
             try:
                 request = mark_cashout_notified(self.path, request['id'], owner.id)
-                await context.bot.send_message(owner.id, self.summary(request) + "\n\nCoins are reserved. Verify the asset, network and public address before manual payment. Approval does not send cryptocurrency.", reply_markup=self.review_buttons(request))
+                await context.bot.send_message(owner.id, (await self.verified_summary(context.bot, request)) + "\n\nCoins are reserved. Verify the asset, network and public address before manual payment. Approval does not send cryptocurrency.", reply_markup=self.review_buttons(request))
             except TelegramError:
                 request, refunded = release_undelivered_cashout(self.path, request['id'])
                 context.user_data.pop('cashout', None)
@@ -269,7 +275,7 @@ class CashoutFlow:
             return
         await query.answer("Updated" if changed else "Already processed")
         try:
-            await query.edit_message_text(self.summary(request), reply_markup=self.review_buttons(request))
+            await query.edit_message_text(await self.verified_summary(context.bot, request), reply_markup=self.review_buttons(request))
         except BadRequest:
             pass
         if changed:
@@ -304,7 +310,7 @@ class CashoutFlow:
         for request in pending[page * 20:(page + 1) * 20]:
             request = mark_cashout_notified(self.path, request['id'], user.id)
             try:
-                await context.bot.send_message(user.id, self.summary(request), reply_markup=self.review_buttons(request))
+                await context.bot.send_message(user.id, await self.verified_summary(context.bot, request), reply_markup=self.review_buttons(request))
             except TelegramError:
                 if chat.type != ChatType.PRIVATE:
                     await update.effective_message.reply_text("Owner: open the bot privately, press Start, then use /cashouts again. No request details were shared here.")

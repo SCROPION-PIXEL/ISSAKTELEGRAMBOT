@@ -945,7 +945,7 @@ def profile_card(
     animated: bool = False,
 ) -> BytesIO:
     """Render /me as a readable, tall identity and activity dashboard."""
-    height = 1040
+    height = 960
     image, draw = _canvas(height)
     draw.text((88, 66), "GROUP PULSE  /  MEMBER ID", fill=ACCENT, font=_font(18, bold=True))
     draw.text((88, 98), "MY PROFILE", fill=TEXT, font=_font(42, bold=True))
@@ -959,7 +959,7 @@ def profile_card(
 
     # Main identity surface: the profile image is optional because some Telegram
     # accounts have no public photo or restrict bot access to it.
-    draw.rounded_rectangle((72, 242, WIDTH - 72, 866), radius=25, fill=SURFACE, outline=FRAME, width=1)
+    draw.rounded_rectangle((72, 242, WIDTH - 72, 846), radius=25, fill=SURFACE, outline=FRAME, width=1)
     avatar_x, avatar_y, avatar_size = 102, 280, 156
     avatar_mask = Image.new("L", (avatar_size, avatar_size), 0)
     ImageDraw.Draw(avatar_mask).ellipse((0, 0, avatar_size - 1, avatar_size - 1), fill=255)
@@ -982,15 +982,17 @@ def profile_card(
 
     name_font = _font(36, bold=True)
     draw.text((300, 275), _trim(draw, display_name, name_font, 410), fill=TEXT, font=name_font)
-    handle = f"@{username}" if username else "GROUP MEMBER"
-    draw.text((302, 324), _trim(draw, handle, _font(23, bold=True), 380), fill=ACCENT, font=_font(23, bold=True))
+    handle = f"@{username}" if username else display_name or "GROUP MEMBER"
+    handle_font = _font(30, bold=True)
+    handle = _trim(draw, handle, handle_font, 380 if stats.get("supporter") else 410)
+    draw.text((302, 324), handle, fill=ACCENT, font=handle_font)
     if stats.get("supporter"):
         # Draw the badge geometrically: the panel font lacks the star glyph.
         star = []
         for index in range(10):
             angle = -math.pi / 2 + index * math.pi / 5
-            radius = 30 if index % 2 == 0 else 13
-            star.append((760 + math.cos(angle) * radius, 300 + math.sin(angle) * radius))
+            radius = 14 if index % 2 == 0 else 6
+            star.append((322 + _text_width(draw, handle, handle_font) + math.cos(angle) * radius, 345 + math.sin(angle) * radius))
         draw.polygon(star, fill=TEXT)
     draw.text((302, 370), "ACTIVITY LEVEL", fill=MUTED, font=_font(20, bold=True))
     draw.text((302, 400), _trim(draw, rating.upper(), _font(28, bold=True), 370), fill=SECONDARY, font=_font(28, bold=True))
@@ -1004,8 +1006,6 @@ def profile_card(
     draw.text((WIDTH - 106 - _text_width(draw, balance_label, _font(20, bold=True)), 278), balance_label, fill=SECONDARY, font=_font(20, bold=True))
     draw.text((WIDTH - 184 - balance_width, 326), balance, fill=TEXT, font=balance_font)
     coin_positions = [(WIDTH - 166, 315, 60)]
-    draw.rounded_rectangle((778, 396, 942, 426), radius=15, fill="#171717", outline=ACCENT, width=1)
-    draw.text((803, 404), "YOUR GROUP STATUS", fill=SECONDARY, font=_font(12, bold=True))
 
     draw.line((94, 500, WIDTH - 94, 500), fill=LINE, width=1)
     summary = (
@@ -1017,16 +1017,16 @@ def profile_card(
     summary_width = (WIDTH - 188) // 2
     for index, (label, value, colour) in enumerate(summary):
         x = 94 + (index % 2) * summary_width
-        top = 532 + (index // 2) * 156
+        top = 520 + (index // 2) * 148
         draw.rounded_rectangle((x + 8, top, x + summary_width - 8, top + 132), radius=18, fill=CARD, outline=LINE, width=1)
-        draw.text((x + 30, top + 20), label, fill=SECONDARY, font=_font(23, bold=True))
+        draw.text((x + 30, top + 20), label, fill=SECONDARY, font=_font(28, bold=True))
         draw.text((x + 30, top + 55), _trim(draw, value, _font(46, bold=True), summary_width - 60), fill=colour, font=_font(46, bold=True))
 
-    footer = f"WAGERED  {stats['total_wagered']:,} POINTS  ·  USE /SUPPORTER FOR YOUR TIER"
+    footer = f"WAGERED  {stats['total_wagered']:,} POINTS  ·  /SUPPORTER"
     footer_font = _font(20, bold=True)
     footer_width = _text_width(draw, footer, footer_font)
-    draw.rounded_rectangle((88, 912, WIDTH - 88, 972), radius=20, fill=SURFACE, outline=FRAME, width=1)
-    draw.text(((WIDTH - footer_width) / 2, 930), footer, fill=SECONDARY, font=footer_font)
+    draw.rounded_rectangle((88, 872, WIDTH - 88, 930), radius=20, fill=SURFACE, outline=FRAME, width=1)
+    draw.text(((WIDTH - footer_width) / 2, 888), footer, fill=SECONDARY, font=footer_font)
     if animated:
         return _animated_coin_board(image, coin_positions)
     for x, top, size in coin_positions:
@@ -1063,15 +1063,16 @@ def leadership_card(display_name, username, group_name, role, access, avatar_byt
         draw.text((avatar_x + (avatar_size - initial_width) / 2, avatar_y + 24), initial, fill=TEXT, font=initial_font)
     name_font = _font(40, bold=True)
     draw.text((326, 282), _trim(draw, display_name, name_font, 540 if supporter else 620), fill=TEXT, font=name_font)
+    handle = f"@{username}" if username else display_name or "GROUP MEMBER"
+    handle = _trim(draw, handle, _font(30, bold=True), 550)
     if supporter:
         star = []
         for index in range(10):
             angle = -math.pi / 2 + index * math.pi / 5
-            radius = 30 if index % 2 == 0 else 13
-            star.append((942 + math.cos(angle) * radius, 306 + math.sin(angle) * radius))
+            radius = 14 if index % 2 == 0 else 6
+            star.append((348 + _text_width(draw, handle, _font(30, bold=True)) + math.cos(angle) * radius, 361 + math.sin(angle) * radius))
         draw.polygon(star, fill=TEXT)
-    handle = f"@{username}" if username else "NO PUBLIC USERNAME"
-    draw.text((328, 340), _trim(draw, handle, _font(26, bold=True), 600), fill=ACCENT, font=_font(26, bold=True))
+    draw.text((328, 340), handle, fill=ACCENT, font=_font(30, bold=True))
     draw.text((328, 393), "GROUP ROLE", fill=SECONDARY, font=_font(22, bold=True))
     draw.text((328, 430), _trim(draw, role.upper(), _font(34, bold=True), 620), fill=TEXT, font=_font(34, bold=True))
     draw.line((94, 508, WIDTH - 94, 508), fill=LINE, width=1)

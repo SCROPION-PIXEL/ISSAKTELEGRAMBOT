@@ -70,3 +70,13 @@ async def mark_ranking_supporters(bot, entries):
     for entry in entries:
         entry['supporter'] = statuses.get(entry['user_id'], False)
     return entries
+
+
+async def mark_panel_supporters(bot, records, id_key="user_id", flag="supporter"):
+    """Annotate presentation records without changing stored names or identities."""
+    entries = [{"user_id": record[id_key]} for record in records if record.get(id_key)]
+    await mark_ranking_supporters(bot, entries)
+    statuses = {entry["user_id"]: entry["supporter"] for entry in entries}
+    for record in records:
+        record[flag] = statuses.get(record.get(id_key), False)
+    return records
