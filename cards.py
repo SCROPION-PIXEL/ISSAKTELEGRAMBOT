@@ -1034,6 +1034,51 @@ def profile_card(
     return _output(image, "group-pulse-profile.png")
 
 
+def balance_card(display_name, username, group_name, points, avatar_bytes=None, supporter=False):
+    """Static, compact identity and balance panel; no activity or reward stats."""
+    image, draw = _canvas(680)
+    draw.text((88, 66), "GROUP PULSE / MEMBER WALLET", fill=ACCENT, font=_font(18, bold=True))
+    draw.text((88, 98), "MY BALANCE", fill=TEXT, font=_font(42, bold=True))
+    draw.text((88, 152), _trim(draw, group_name or "This group", _font(23), 850), fill=MUTED, font=_font(23))
+    draw.line((88, 210, WIDTH - 88, 210), fill=LINE, width=2)
+    draw.rounded_rectangle((72, 242, WIDTH - 72, 600), radius=25, fill=SURFACE, outline=FRAME, width=1)
+    x, y, size = 102, 280, 128
+    mask = Image.new("L", (size, size), 0)
+    ImageDraw.Draw(mask).ellipse((0, 0, size - 1, size - 1), fill=255)
+    draw.ellipse((x - 7, y - 7, x + size + 7, y + size + 7), fill=ACCENT)
+    avatar = None
+    if avatar_bytes:
+        try:
+            avatar = ImageOps.fit(Image.open(BytesIO(avatar_bytes)).convert("RGB"), (size, size), method=Image.Resampling.LANCZOS)
+        except (OSError, ValueError):
+            pass
+    if avatar is not None:
+        image.paste(avatar, (x, y), mask)
+    else:
+        draw.ellipse((x, y, x + size, y + size), fill=CARD)
+        initial = (display_name or "Member").strip()[:1].upper() or "M"
+        font = _font(56, bold=True)
+        draw.text((x + (size - _text_width(draw, initial, font)) / 2, y + 25), initial, fill=TEXT, font=font)
+    draw.text((272, 286), _trim(draw, display_name or "Member", _font(36, bold=True), 690), fill=TEXT, font=_font(36, bold=True))
+    font = _font(30, bold=True)
+    handle = _trim(draw, f"@{username}" if username else display_name or "Member", font, 630)
+    draw.text((274, 344), handle, fill=ACCENT, font=font)
+    if supporter:
+        center = 294 + _text_width(draw, handle, font)
+        star = [(center + math.cos(-math.pi / 2 + i * math.pi / 5) * (14 if i % 2 == 0 else 6),
+                 365 + math.sin(-math.pi / 2 + i * math.pi / 5) * (14 if i % 2 == 0 else 6)) for i in range(10)]
+        draw.polygon(star, fill=TEXT)
+    draw.line((94, 444, WIDTH - 94, 444), fill=LINE, width=1)
+    draw.text((116, 472), "AVAILABLE BALANCE", fill=SECONDARY, font=_font(28, bold=True))
+    value = f"{points:,}"
+    font = _font(48, bold=True)
+    while _text_width(draw, value, font) > 700 and font.size > 20:
+        font = _font(font.size - 2, bold=True)
+    draw.text((116, 518), value, fill=TEXT, font=font)
+    _paste_turning_coin(image, 136 + int(_text_width(draw, value, font)), 514, 60, 1.0)
+    return _output(image, "group-pulse-balance.png")
+
+
 def leadership_card(display_name, username, group_name, role, access, avatar_bytes=None, supporter=False):
     """Render a leadership identity card without member-reward statistics."""
     height = 900

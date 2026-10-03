@@ -18,7 +18,7 @@ from ai import ask as ask_ai
 from ai import clear_group_memory
 from ai import is_configured as ai_is_configured
 from ai import remember_message, review_member_report, review_message, summarize
-from cards import chatters_comparison_card, details_card, leaderboard_card, leadership_card, podium_card, profile_card, streak_card, top_chatters_card
+from cards import balance_card, chatters_comparison_card, details_card, leaderboard_card, leadership_card, podium_card, profile_card, streak_card, top_chatters_card
 from developer_access import is_developer, developer_id
 from member_info import member_info, record_join
 from blocked_terms import add_term, match_term, first_notice
@@ -3081,16 +3081,13 @@ async def balance(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     ensure_group(update.effective_chat.id)
     user = update.effective_user
     stats = member_summary(update.effective_chat.id, user.id)
+    supporter = await verified_supporter(context.bot, user.id, user.full_name)
+    avatar = (await podium_avatars(context, [{"user_id": user.id}])).get(user.id)
     await reply_with_card(
         update,
-        details_card(
-            "Your balance",
-            update.effective_chat.title or user.full_name,
-            [
-                ("Available points", f"{stats['points']:,}"),
-                ("Messages counted", f"{stats['message_count']:,}"),
-                ("Total wagered", f"{stats['total_wagered']:,} points"),
-            ],
+        await asyncio.to_thread(balance_card,
+            user.full_name, user.username, update.effective_chat.title or "This group",
+            stats['points'], avatar, supporter=supporter,
         ),
     )
 
