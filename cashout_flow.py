@@ -10,7 +10,7 @@ from cashout_store import (CashoutError, CASHOUT_METHODS as METHODS, get_cashout
                            review_cashout, list_pending_cashouts, cashout_usd_cents)
 
 LABELS = {"BTC": "BTC", "GRAM": "GRAM", "USDT/BEP20": "USDT / BEP20",
-          "USDT/TRON20": "USDT / TRC20 (TRON)", "SOL": "SOL",
+          "USDT/TRC20": "USDT/TRC20", "USDT/TRON20": "USDT/TRC20", "SOL": "SOL",
           "LITECOIN": "Litecoin (LTC)", "USDC/TRC20": "USDC / TRC20",
           "USDT/GRAM": "USDT / GRAM", "BNB": "BNB", "TRON": "TRON"}
 SESSION_SECONDS = 30 * 60
