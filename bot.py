@@ -649,16 +649,22 @@ def referral_leaderboard(chat_id: int, limit: int = 10, excluded_ids=()) -> list
         connection.row_factory = sqlite3.Row
         rows = connection.execute(
             f"""
-            SELECT referrer_id AS user_id, referrer_name AS display_name, COUNT(*) AS referral_count
-            FROM referrals
-            WHERE chat_id = ? AND qualified_at IS NOT NULL{exclusion}
-            GROUP BY referrer_id, referrer_name
-            ORDER BY referral_count DESC, referrer_id ASC
+            SELECT totals.referrer_id AS user_id,
+                   COALESCE(NULLIF(m.display_name, ''), totals.fallback_name) AS display_name,
+                   m.username, totals.referral_count
+            FROM (
+                SELECT referrer_id, MAX(referrer_name) AS fallback_name, COUNT(*) AS referral_count
+                FROM referrals
+                WHERE chat_id = ? AND qualified_at IS NOT NULL{exclusion}
+                GROUP BY referrer_id
+            ) AS totals
+            LEFT JOIN member_stats AS m ON m.chat_id = ? AND m.user_id = totals.referrer_id
+            ORDER BY totals.referral_count DESC, totals.referrer_id ASC
             LIMIT ?
             """,
-            (chat_id, *ids, min(max(limit, 1), 100)),
+            (chat_id, *ids, chat_id, min(max(limit, 1), 100)),
         ).fetchall()
-    return [{**dict(row), "username": None} for row in rows]
+    return [dict(row) for row in rows]
 
 
 def referral_invite_link(chat_id: int, owner_id: int):
@@ -3012,17 +3018,17 @@ async def toprefers_command(update: Update, context: ContextTypes.DEFAULT_TYPE) 
             ),
         )
         return
-    avatars = await podium_avatars(context, entries)
+    avatars = await podium_avatars(context, entries, limit=10)
     await reply_with_card(
         update,
-        podium_card(
+        leaderboard_card(
             "Top referrers",
-            update.effective_chat.title or "Qualified community referrals",
+            (update.effective_chat.title or "Community referrals") + " · Confirmed referrals",
             entries,
             "referral_count",
             "referrals",
-            avatars,
             update.effective_user.id,
+            avatars=avatars,
         ),
     )
 
