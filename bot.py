@@ -1896,6 +1896,8 @@ async def private_chat_guard(update: Update, context: ContextTypes.DEFAULT_TYPE)
         return
     if message and (getattr(message, 'successful_payment', None) or (message.text or "").split(" ", 1)[0].split("@", 1)[0].lower() in {"/start", "/app", "/plans", "/paysupport", "/stopreminders"}):
         return
+    if message and (message.text or "").split(" ", 1)[0].split("@", 1)[0].lower() == "/dev":
+        return
     if cashout_ui().allows_private_message(update, context):
         return
     if await is_admin_of_registered_group(user.id, context):
@@ -2010,7 +2012,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             "/me — to see your current status in the GC (messages, coins, ATMs, scores).\n"
             "/refer — get a unique referral link. You earn 100 coins per valid referral.\n"
             "/activity — your current activity in the group for giveaways.\n"
-            "/bugreport — report a bug to administrators.\n"
+            "/dev — report a bot problem to the developer.\n"
             "/supportgc — support the GC to earn a bonus and increase your chance to win giveaways.\n\n"
             "More details: use /guide."
         )
@@ -3022,6 +3024,31 @@ async def toprefers_command(update: Update, context: ContextTypes.DEFAULT_TYPE) 
             update.effective_user.id,
         ),
     )
+
+
+async def dev_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    user, chat, message = update.effective_user, update.effective_chat, update.effective_message
+    if not user or not chat or not message:
+        return
+    details = command_argument(context)
+    if not details or len(details) > 1_500:
+        await message.reply_text("Use /dev <the bot problem, up to 1,500 characters>.")
+        return
+    report_id = create_bug_report(chat.id, user.id, user.full_name, details)
+    username = f"@{user.username}" if user.username else "No username"
+    origin = getattr(chat, 'title', None) or "Private chat"
+    report = (
+        f"BOT ISSUE #{report_id}\n\n"
+        f"From: {user.full_name}\nUsername: {username}\nUser ID: {user.id}\n"
+        f"Chat: {origin}\nChat ID: {chat.id}\n\nProblem:\n{details}"
+    )
+    try:
+        await context.bot.send_message(developer_id(), report, parse_mode=None)
+    except TelegramError:
+        logger.warning("Developer delivery failed for bug report %s", report_id)
+        await message.reply_text("Your report was saved, but I couldn't deliver it to the developer. Please try again later.")
+        return
+    await message.reply_text("Thank you! Your report has been sent to the developer.")
 
 
 async def bugreport_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -5384,7 +5411,7 @@ MEMBER_MENU_COMMANDS = [
     BotCommand("leaderboard", "View the top 10 richest members"),
     BotCommand("toprefers", "View referral ranking"),
     BotCommand("report", "Report a replied message with a reason"),
-    BotCommand("bugreport", "Submit a bot issue"),
+    BotCommand("dev", "Report a problem to the developer"),
     BotCommand("me", "View your group profile"),
     BotCommand("balance", "View your profile and coin balance"),
     BotCommand("activity", "View your activity"),
@@ -6246,7 +6273,7 @@ def main() -> None:
     app.add_handler(CommandHandler("report", report_command))
     app.add_handler(CommandHandler("reports", reports_command))
     app.add_handler(CommandHandler("dismissreport", dismiss_report_command))
-    app.add_handler(CommandHandler("bugreport", bugreport_command))
+    app.add_handler(CommandHandler("dev", dev_command))
     app.add_handler(CommandHandler("quotex_po", quotex_po_command))
     app.add_handler(CommandHandler("grant", give_points))
     app.add_handler(CommandHandler("setbal", setbal_command))

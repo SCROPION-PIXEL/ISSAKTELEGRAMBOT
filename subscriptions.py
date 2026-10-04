@@ -16,6 +16,8 @@ BASIC_COMMANDS = {'start','app','plans','guide','rules','setrules','info','warn'
 ADVANCED_COMMANDS = {'permissions'}
 
 def command_enabled(chat_id, command):
+    if command == 'dev':
+        return feature(chat_id, 'basic')
     return feature(chat_id, 'advanced' if command in ADVANCED_COMMANDS else 'basic' if command in BASIC_COMMANDS else 'economy')
 
 @contextmanager
