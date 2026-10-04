@@ -3,7 +3,7 @@ export function setup({api,el,toast,tabs,section,showTab}) {
  const search=document.createElement('input'),picker=document.createElement('select'),category=document.createElement('select'),status=el('p',''),summary=el('div',''),records=el('div',''),more=el('button','Load more records'),refresh=el('button','Refresh');
  search.type='search';search.placeholder='Search name, @username or ID';search.setAttribute('aria-label','Search members');picker.setAttribute('aria-label','Member activity');category.setAttribute('aria-label','Activity category');
  for(const [key,label]of [['coins','Coin records'],['claims','Daily claims'],['referrals','Invited members'],['messages','Accepted messages by day']]){const option=el('option',label);option.value=key;category.append(option);}
- more.type=refresh.type='button';more.hidden=true;
+ records.dataset.compactList='activity';more.type=refresh.type='button';more.hidden=true;more.textContent='Load older records';
  panel.append(el('h2','Member activity'),el('p','Review saved earnings, grants, deductions, claims and referrals, one record at a time.'),search,picker,category,refresh,status,summary,records,more);
  let members=[],cursor=null,generation=0,busy=false;
  const format=n=>Number(n).toLocaleString();
@@ -20,7 +20,7 @@ export function setup({api,el,toast,tabs,section,showTab}) {
  async function load(append=false){const target=picker.value;if(!target){clear();return;}const kind=category.value;if(!append)clear();if(busy)return;const version=generation;busy=true;more.disabled=true;status.textContent='Loading records…';
   try{const data=await api('/api/staff/member-activity',{target_id:Number(target),kind,...(append&&cursor!==null?{before:String(cursor)}:{})});if(version!==generation||picker.value!==target||category.value!==kind)return;
    if(!append){const member=data.member,s=data.summary;summary.append(el('h3',(member.username?'@'+member.username:member.display_name)+(member.supporter?' ★':'')),el('p',`Balance: ${format(member.points)} coins · Recorded gains: ${format(s.earned)} · Recorded deductions: ${format(s.spent)}`),el('p',`${format(s.claims)} claim days · ${format(member.message_count)} accepted messages · ${format(member.games_played)} games · ${format(s.invited)} invited / ${format(s.confirmed)} confirmed`),el('p',data.note));if(s.unexplained_balance_difference!==0)summary.append(el('p','Current balance differs from the saved coin-record total by '+format(s.unexplained_balance_difference)+' coins. Older or removed records may explain this; it is not proof of abuse.'));const known=members.find(m=>String(m.user_id)===target);if(known)known.supporter=member.supporter;}
-   for(const record of data.records)row(record,kind);cursor=data.next;more.hidden=cursor===null;status.textContent=records.children.length?records.children.length+' records shown.':'No saved records in this category.';
+   for(const record of data.records)row(record,kind);cursor=data.next;more.hidden=cursor===null;status.textContent=records.children.length?records.children.length+' records loaded. Use Previous / Next to browse.':'No saved records in this category.';
   }catch(error){if(version===generation){status.textContent=error.message;toast(error.message);}}finally{if(version===generation){busy=false;more.disabled=false;}}
  }
  search.oninput=populate;picker.onchange=()=>load();category.onchange=()=>load();more.onclick=()=>load(true);refresh.onclick=()=>load();

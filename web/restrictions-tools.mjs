@@ -8,8 +8,8 @@ export function setup({api,el,tabs,section,showTab,toast}) {
   for(const [key,label]of Object.entries({enabled:'Outside-mention restriction',member:'Apply to members',admin:'Apply to administrators',owner:'Apply to owner',unknown:'Delete unverifiable usernames'}))toggle('mention:'+key,label,data.mentions[key]);
   body.append(el('h3','Safety controls'));for(const [key,label]of Object.entries({filter:'Bad-word filter',antiflood:'Anti-flood',antiraid:'Anti-raid alerts',cleanservice:'Delete service messages'}))toggle(key,label,data.settings[key]);
   body.append(el('h3','Media restrictions'));for(const [key,value]of Object.entries(data.media))body.append(el('p',`${key}: ${value?'Blocked':'Allowed (individual blocks may still apply)'}`));for(const rule of data.individual_media)body.append(el('p',rule.kind+' · '+rule.value));
-  for(const [key,rows]of Object.entries(data.records)){const details=el('details','');details.append(el('summary',key.replaceAll('_',' ')+` (${rows.length})`));for(const row of rows)details.append(el('p',row.join(' · ')));body.append(details);}
-  body.append(el('h3','Group rules'),el('p',data.rules),el('h3','Other protections'));for(const line of data.fixed)body.append(el('p',line));status.textContent='';
+  for(const [key,rows]of Object.entries(data.records)){const details=el('details',''),list=el('div','');list.dataset.compactList='true';details.append(el('summary',key.replaceAll('_',' ')+` (${rows.length})`),list);for(const row of rows)list.append(el('p',row.join(' · ')));body.append(details);}
+  body.append(el('h3','Group rules'),el('p',data.rules),el('h3','Other protections'));for(const line of data.fixed)body.append(el('p',line));const layout=await import('/assets/paged-list.mjs?v=1');layout.foldSections(body,el);status.textContent='';
  }catch(error){status.textContent=error.message;}}
  button.onclick=()=>{showTab('restrictions');load();};return {panels:[panel],buttons:[button]};
 }

@@ -10,7 +10,7 @@ export function setup({api,el,tabs,section,showTab,toast}) {
  }
  const media=view('media','Stickers & Media');
  media.panel.append(el('h2','Stickers, emoji & GIFs'),el('p','Block all messages of a media type, or manage specific sticker packs and emoji. These blocks apply to members and admins. The bot needs Delete Messages permission. Allowing a type does not remove specific blocks or disable spam protection.'));
- const mediaStatus=el('p',''),switches=el('div',''),list=el('div','');media.panel.append(mediaStatus,switches);
+ const mediaStatus=el('p',''),switches=el('div',''),list=el('div','');list.dataset.compactList='true';media.panel.append(mediaStatus,switches);
  const form=el('form',''),kind=document.createElement('select'),value=document.createElement('input');
  for(const [key,label]of [['pack','Sticker pack name / link'],['unicode_emoji','Ordinary emoji'],['custom_emoji','Telegram custom emoji ID']]){const option=el('option',label);option.value=key;kind.append(option);}
  kind.setAttribute('aria-label','Individual media rule type');value.required=true;value.maxLength=256;value.placeholder='Sticker pack name, emoji or custom emoji ID';value.setAttribute('aria-label','Item to block');
@@ -30,7 +30,7 @@ export function setup({api,el,tabs,section,showTab,toast}) {
  const visibility=view('visibility','Commands');
  visibility.panel.append(el('h2','Command visibility'),el('p','Show or hide slash commands in member and admin menus. Hiding a command does not disable it or change anyone’s permissions. Owner and developer management access remains available. Group overrides take priority over all-group settings.'));
  const scope=document.createElement('select'),search=document.createElement('input'),commandList=el('div',''),visibilityStatus=el('p','');scope.setAttribute('aria-label','Command visibility scope');search.type='search';search.placeholder='Find a command';search.setAttribute('aria-label','Search visible commands');visibility.panel.append(visibilityStatus,scope,search,commandList);
- let scopes=[];
+ commandList.dataset.compactList='true';let scopes=[];
  function drawCommands(){commandList.replaceChildren();const selected=scopes.find(item=>item.key===scope.value),term=search.value.trim().toLowerCase().replace(/^\//,'');
   for(const command of selected?.commands||[])if((command.name+' '+command.description).toLowerCase().includes(term)){
    const row=el('label',''),description=el('span','');description.append(el('b','/'+command.name),el('small',command.description));const checkbox=document.createElement('input');checkbox.type='checkbox';checkbox.checked=command.enabled;

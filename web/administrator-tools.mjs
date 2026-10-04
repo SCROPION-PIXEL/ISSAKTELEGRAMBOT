@@ -5,7 +5,7 @@ export function setup({api,el,tabs,section,showTab,toast}) {
  const notice=el('p',''),refresh=el('button','Refresh administrators');refresh.type='button';panel.append(notice,refresh);
  const picker=document.createElement('select');picker.setAttribute('aria-label','Select administrator or member');
  const search=document.createElement('input');search.type='search';search.placeholder='Search a member or admin';search.setAttribute('aria-label','Search members and administrators');
- const rightsBox=el('div',''),title=document.createElement('input');title.maxLength=16;title.placeholder='Admin title, e.g. Moderator';title.setAttribute('aria-label','Administrator title');
+ const rightsBox=el('div',''),title=document.createElement('input');rightsBox.dataset.compactList='permissions';title.maxLength=16;title.placeholder='Admin title, e.g. Moderator';title.setAttribute('aria-label','Administrator title');
  const titleLabel=el('label','Tag / custom title (up to 16 characters, no emoji)');titleLabel.append(title);
  const save=el('button','Review admin rights'),tag=el('button','Review title'),remove=el('button','Remove administrator');save.type=tag.type=remove.type='button';remove.className='admin-remove';
  const confirmation=el('article','');confirmation.hidden=true;
