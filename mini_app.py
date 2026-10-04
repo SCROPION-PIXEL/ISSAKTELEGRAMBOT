@@ -80,7 +80,7 @@ async def dashboard_cache_policy(request, call_next):
         chat_id = body.get('chat_id') if isinstance(body, dict) else None
         if isinstance(chat_id, int) and not subscriptions.legacy(chat_id):
             path = request.url.path
-            level = 'advanced' if path.startswith('/api/developer') or path.startswith('/api/staff/access') or path.startswith('/api/staff/administrators') or path.startswith('/api/staff/visibility') or path == '/api/staff/account-review' else 'basic' if path.startswith('/api/staff/media') or path in ('/api/dashboard','/api/staff','/api/staff/action','/api/staff/member-info') else 'economy'
+            level = 'advanced' if path.startswith('/api/developer') or path.startswith('/api/staff/access') or path.startswith('/api/staff/administrators') or path.startswith('/api/staff/visibility') or path == '/api/staff/account-review' or path == '/api/staff/member-activity' else 'basic' if path.startswith('/api/staff/media') or path in ('/api/dashboard','/api/staff','/api/staff/action','/api/staff/member-info') else 'economy'
             if path == '/api/staff/action' and body.get('command') in ('grant','setbal'):
                 level = 'economy'
             if not subscriptions.feature(chat_id, level):
@@ -407,6 +407,44 @@ async def require_admin_manager(payload):
     return user
 
 
+class MemberActivityPayload(GroupPayload):
+    target_id: StrictInt = Field(gt=0)
+    kind: str = 'coins'
+    before: str | None = Field(default=None, max_length=32)
+
+
+@app.post('/api/staff/member-activity')
+async def staff_member_activity(payload: MemberActivityPayload):
+    await require_admin_manager(payload)
+    from member_activity import history
+    try:
+        data = history(DATABASE_PATH, payload.chat_id, payload.target_id, payload.kind, payload.before)
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+    async with Bot(BOT_TOKEN) as telegram_bot:
+        await mark_panel_supporters(telegram_bot, [data['member']])
+        actors = [record for record in data['records'] if record.get('actor_user_id') and record['actor_user_id'] > 0]
+        import asyncio
+        semaphore = asyncio.Semaphore(4)
+        async def actor_name(uid):
+            async with semaphore:
+                try:
+                    member = await telegram_bot.get_chat_member(payload.chat_id, uid)
+                    return uid, member.user
+                except TelegramError:
+                    return uid, None
+        current_names = dict(await asyncio.gather(*(actor_name(uid) for uid in {record['actor_user_id'] for record in actors})))
+        for record in actors:
+            actor = current_names.get(record['actor_user_id'])
+            if actor:
+                record['actor_name'], record['actor_username'] = actor.full_name, actor.username
+                record['source'] = (('@' + actor.username) if actor.username else actor.full_name) + f' · ID {actor.id}'
+        await mark_panel_supporters(telegram_bot, actors, 'actor_user_id', 'actor_supporter')
+        if payload.kind == 'referrals':
+            await mark_panel_supporters(telegram_bot, data['records'], 'referee_id')
+    return data
+
+
 @app.post('/api/staff/administrators')
 async def administrators(payload: GroupPayload):
     from administrator_tools import RIGHTS, rights_of, bot_authority
@@ -574,7 +612,7 @@ async def staff_action(payload: StaffAction):
         elif command == "setbal":
             if not 0 <= payload.amount <= 2**63-1:
                 raise HTTPException(400, "Enter a non-negative whole coin amount.")
-            moderation.set_member_coin_balance(payload.chat_id, target.user.id, payload.amount, target.user.full_name, target.user.username)
+            moderation.set_member_coin_balance(payload.chat_id, target.user.id, payload.amount, target.user.full_name, target.user.username, actor_id=user['id'])
             result = "Member balance assigned privately."
         else:
             if target.status in ADMIN_STATUSES and not admin_permission(payload.chat_id, target.user.id, "benefit:grants"):
