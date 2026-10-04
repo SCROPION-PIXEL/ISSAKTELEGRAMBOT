@@ -1,0 +1,15 @@
+export function setup({api,el,tabs,section,showTab,toast}) {
+ const button=el('button','Restrictions'),panel=el('div','');button.type='button';button.dataset.walletView='restrictions';panel.hidden=true;panel.className='owner-content-tools';tabs.append(button);section.append(panel);
+ const status=el('p',''),body=el('div','');panel.append(el('h2','Group restrictions'),status,body);
+ function toggle(key,label,checked){const row=el('label',label),input=document.createElement('input');input.type='checkbox';input.checked=checked;row.append(input);body.append(row);
+  input.onchange=()=>{const enabled=input.checked;input.checked=checked;panel.querySelectorAll('[data-restriction-confirm]').forEach(n=>n.remove());const card=el('article',''),yes=el('button','Confirm'),no=el('button','Cancel');card.dataset.restrictionConfirm='true';yes.type=no.type='button';card.append(el('p',`${enabled?'Enable':'Disable'} ${label} for this group?`),yes,no);panel.append(card);no.onclick=()=>card.remove();yes.onclick=async()=>{yes.disabled=no.disabled=true;try{const result=await api('/api/developer/restrictions/action',{key,enabled});toast(result.message);card.remove();await load();}catch(error){status.textContent=error.message;yes.hidden=true;no.disabled=false;no.textContent='Close';}};};
+ }
+ async function load(){status.textContent='Loading…';try{const data=await api('/api/developer/restrictions');body.replaceChildren();body.append(el('p',data.note),el('h3','Outside usernames & member mentions'),el('p','Silent deletion; no warning or mute. The developer is always exempt. Unknown usernames may belong to unseen members: Telegram cannot resolve every user by username. Role exemptions affect this rule only.'));
+  for(const [key,label]of Object.entries({enabled:'Outside-mention restriction',member:'Apply to members',admin:'Apply to administrators',owner:'Apply to owner',unknown:'Delete unverifiable usernames'}))toggle('mention:'+key,label,data.mentions[key]);
+  body.append(el('h3','Safety controls'));for(const [key,label]of Object.entries({filter:'Bad-word filter',antiflood:'Anti-flood',antiraid:'Anti-raid alerts',cleanservice:'Delete service messages'}))toggle(key,label,data.settings[key]);
+  body.append(el('h3','Media restrictions'));for(const [key,value]of Object.entries(data.media))body.append(el('p',`${key}: ${value?'Blocked':'Allowed (individual blocks may still apply)'}`));for(const rule of data.individual_media)body.append(el('p',rule.kind+' · '+rule.value));
+  for(const [key,rows]of Object.entries(data.records)){const details=el('details','');details.append(el('summary',key.replaceAll('_',' ')+` (${rows.length})`));for(const row of rows)details.append(el('p',row.join(' · ')));body.append(details);}
+  body.append(el('h3','Group rules'),el('p',data.rules),el('h3','Other protections'));for(const line of data.fixed)body.append(el('p',line));status.textContent='';
+ }catch(error){status.textContent=error.message;}}
+ button.onclick=()=>{showTab('restrictions');load();};return {panels:[panel],buttons:[button]};
+}
