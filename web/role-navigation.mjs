@@ -1,6 +1,11 @@
 export function apply({data,document,el}) {
  const nav=document.querySelector('#nav'),app=document.querySelector('#app');
  const ownerOrDeveloper=Boolean(data.is_owner||data.is_developer);
+ const activity=nav.querySelector('button[data-view="activity"]');
+ if(activity){activity.hidden=ownerOrDeveloper||data.plan_features?.economy===false;
+  if(activity.hidden&&!document.querySelector('#activity').hidden)nav.querySelector('button[data-view="profile"]').click();
+ }
+ document.querySelectorAll('[data-home-view="activity"]').forEach(node=>node.hidden=ownerOrDeveloper||data.plan_features?.economy===false);
  const referral=nav.querySelector('button[data-view="referrals"]');
  if(referral){referral.hidden=ownerOrDeveloper||data.plan_features?.economy===false;
   if(referral.hidden&&!document.querySelector('#referrals').hidden)nav.querySelector('button[data-view="profile"]').click();
