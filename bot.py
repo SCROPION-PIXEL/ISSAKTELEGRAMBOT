@@ -26,6 +26,7 @@ from developer_access import is_developer, developer_id
 from member_info import member_info, record_join
 from blocked_terms import add_term, match_term, first_notice
 import subscriptions
+import subscription_launch
 import peer_deals
 from currency import CurrencyBot
 from supporters import verified_supporter, mark_ranking_supporters, supporter_verification
@@ -270,6 +271,8 @@ def log_unapproved_group(chat) -> None:
 
 async def send_unapproved_group_notice(chat, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Give one controlled access contact notice without enabling the bot in that group."""
+    if not subscription_launch.available():
+        return
     now = time.monotonic()
     if now - unapproved_group_notices.get(chat.id, 0) < UNAPPROVED_NOTICE_COOLDOWN_SECONDS:
         return
@@ -2008,7 +2011,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
     if is_group(update):
         ensure_group(update.effective_chat.id)
-        if not subscriptions.legacy(update.effective_chat.id):
+        if subscription_launch.available() and not subscriptions.legacy(update.effective_chat.id):
             await update.effective_message.reply_text('Welcome to your GC dashboard. Use /rules for this group’s rules, /app for your profile, and /guide for the tools included in your group plan. Coins and cashouts, when enabled, are managed and funded by this group’s owner.')
             return
         await update.effective_message.reply_text(
@@ -2035,7 +2038,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "Tap Open Mini App below to begin. Group administrators, the owner and the developer see their permitted controls after signing in.",
         reply_markup=private_app_keyboard(),
     )
-    await plans_command(update, context)
+    if subscription_launch.available():
+        await plans_command(update, context)
 
 
 def private_app_keyboard():
@@ -2206,7 +2210,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 async def guide_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not await require_group_command(update, "Use /guide in a group."):
         return
-    if not subscriptions.legacy(update.effective_chat.id):
+    if subscription_launch.available() and not subscriptions.legacy(update.effective_chat.id):
         plan = subscriptions.group_plan(update.effective_chat.id)
         await update.effective_message.reply_text(f'Your group plan: {plan}.\n/rules — group rules\n/app — member dashboard\n/info — staff member lookup\n/report — report a replied message\n/plans — plans and upgrades\nPlus and Pro also include /claim, /refer, /activity and rankings. Rewards are managed by this group’s owner; this bot does not guarantee earnings.')
         return
@@ -5994,7 +5998,8 @@ async def start_bot_services(application: Application) -> None:
     application.bot_data["warning_reset_task"] = asyncio.create_task(daily_warning_reset_loop())
     await configure_command_menu(application)
     await configure_private_app(application.bot)
-    application.bot_data['subscription_reminders'] = asyncio.create_task(subscription_reminder_loop(application.bot))
+    if subscription_launch.available():
+        application.bot_data['subscription_reminders'] = asyncio.create_task(subscription_reminder_loop(application.bot))
 
 
 async def configure_private_app(bot):
@@ -6037,6 +6042,9 @@ async def group_id_command(update, context):
     if not is_group(update):
         await update.effective_message.reply_text('Send /groupid inside the group you want to connect, not in this private chat.')
         raise ApplicationHandlerStop
+    if not subscription_launch.available():
+        await update.effective_message.reply_text(f'Your group ID: {update.effective_chat.id}', parse_mode=None)
+        raise ApplicationHandlerStop
     await update.effective_message.reply_text(
         f'📋 <b>Your group ID</b>\n\n<code>{update.effective_chat.id}</code>\n\n'
         'Copy the entire number, including the minus sign. Return to Plans, paste it into the group-ID field, then start your trial or connect your paid plan. Only the group owner can connect it.',
@@ -6045,6 +6053,9 @@ async def group_id_command(update, context):
 
 
 async def plans_command(update, context):
+    if not subscription_launch.available():
+        await update.effective_message.reply_text(subscription_launch.UNAVAILABLE)
+        return
     if is_group(update):
         await update.effective_message.reply_text('Choose your plan privately.', reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton('Open Plans', url=f'https://t.me/{context.bot.username}?start=plans')]]))
         return
@@ -6081,6 +6092,9 @@ async def payment_support_command(update, context):
 
 async def stars_checkout(update, context):
     query = update.pre_checkout_query
+    if not subscription_launch.available():
+        await query.answer(ok=False, error_message=subscription_launch.UNAVAILABLE)
+        return
     valid = subscriptions.valid_order(query.invoice_payload, query.from_user.id, query.currency, query.total_amount)
     if valid:
         with subscriptions.db() as con:
@@ -6110,6 +6124,22 @@ async def refund_cancelled_payment(update,context,payment):
 
 async def stars_payment(update, context):
     payment = update.effective_message.successful_payment
+    if not subscription_launch.available():
+        with subscriptions.db() as con:
+            previously_recorded = con.execute('SELECT 1 FROM star_orders WHERE charge=? AND user_id=? AND paid=1', (payment.telegram_payment_charge_id, update.effective_user.id)).fetchone()
+        if previously_recorded:
+            await update.effective_message.reply_text('Your previous payment is already recorded. New subscriptions are unavailable.')
+            return
+        state = peer_deals.begin_cancel_refund(payment.telegram_payment_charge_id, update.effective_user.id, payment.invoice_payload)
+        refunded = state == 'refunded'
+        if state == 'new':
+            try:
+                refunded = bool(await context.bot.refund_star_payment(user_id=update.effective_user.id, telegram_payment_charge_id=payment.telegram_payment_charge_id))
+            except TelegramError:
+                logger.exception('Payment received while subscriptions are paused needs refund review')
+            peer_deals.finish_cancel_refund(payment.telegram_payment_charge_id, refunded)
+        await update.effective_message.reply_text('Subscriptions are unavailable. Your Stars payment was refunded; no subscription was activated.' if refunded else 'Subscriptions are unavailable. No subscription was activated. Your payment needs refund review; use /paysupport with your receipt and do not pay again.')
+        return
     try:
         subscriptions.fulfil(payment.invoice_payload, update.effective_user.id, payment.currency, payment.total_amount, payment.telegram_payment_charge_id)
     except (ValueError, sqlite3.IntegrityError):
@@ -6125,6 +6155,8 @@ async def stars_payment(update, context):
 
 
 async def subscription_guard(update, context):
+    if not subscription_launch.available():
+        return
     chat = update.effective_chat
     if not chat or chat.type not in GROUP_TYPES or subscriptions.legacy(chat.id):
         return
@@ -6181,6 +6213,8 @@ def countdown_panel(account, now=None):
 
 
 async def send_countdown_panels(bot):
+    if not subscription_launch.available():
+        return
     for account in subscriptions.countdown_due():
         if not subscriptions.claim_countdown(account):
             continue
@@ -6196,6 +6230,8 @@ async def send_countdown_panels(bot):
 
 
 async def subscription_reminder_loop(bot):
+    if not subscription_launch.available():
+        return
     while True:
         await send_countdown_panels(bot)
         for account in subscriptions.expired_accounts():

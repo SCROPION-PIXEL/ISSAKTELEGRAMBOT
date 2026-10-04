@@ -6,6 +6,7 @@ import sqlite3
 import time
 from contextlib import contextmanager, closing
 from pathlib import Path
+import subscription_launch
 
 PLANS = {
     'hobby': {'price': 250, 'groups': 1, 'features': ['Moderation, warnings, mute and ban', 'Banned words, rules and member information', 'Basic member dashboard']},
@@ -67,6 +68,10 @@ def group_limit(con, row):
 def group_plan(chat_id):
     if legacy(chat_id):
         return 'legacy'
+    if not subscription_launch.available():
+        with db() as con:
+            connected = con.execute('SELECT 1 FROM customer_groups WHERE chat_id=?', (chat_id,)).fetchone()
+        return 'community' if connected else None
     with db() as con:
         row = con.execute('SELECT a.plan,a.expires,a.user_id FROM customer_groups g JOIN customer_access a USING(user_id) WHERE g.chat_id=?', (chat_id,)).fetchone()
         if not row or row['expires'] <= time.time():
@@ -76,6 +81,9 @@ def group_plan(chat_id):
     return row['plan'] if chat_id in eligible else None
 
 def active_groups():
+    if not subscription_launch.available():
+        with db() as con:
+            return [row[0] for row in con.execute('SELECT chat_id FROM customer_groups')]
     with db() as con:
         candidates = [r[0] for r in con.execute('SELECT chat_id FROM customer_groups JOIN customer_access USING(user_id) WHERE expires>?', (int(time.time()),))]
     return [chat_id for chat_id in candidates if group_plan(chat_id)]
@@ -90,6 +98,7 @@ def price(plan, months):
     return PLANS[plan]['price'] * months - (50 if months == 6 else 0)
 
 def create_order(user_id, plan, months):
+    subscription_launch.require_available()
     amount = price(plan, months)
     current = status(user_id)
     if len(current['groups']) > PLANS[plan]['groups']:
@@ -102,6 +111,8 @@ def create_order(user_id, plan, months):
     return payload, amount
 
 def valid_order(payload, user_id, currency, amount):
+    if not subscription_launch.available():
+        return False
     with db() as con:
         row = con.execute('SELECT * FROM star_orders WHERE payload=?', (payload,)).fetchone()
     valid = bool(row and not row['paid'] and row['user_id'] == user_id and currency == 'XTR' and row['amount'] == amount and time.time()-row['created'] < 3600)
@@ -117,6 +128,7 @@ def valid_order(payload, user_id, currency, amount):
     return valid
 
 def fulfil(payload, user_id, currency, amount, charge):
+    subscription_launch.require_available()
     with db() as con:
         con.execute('BEGIN IMMEDIATE')
         row = con.execute('SELECT * FROM star_orders WHERE payload=?', (payload,)).fetchone()
@@ -147,6 +159,7 @@ def fulfil(payload, user_id, currency, amount, charge):
     return True
 
 def attach(user_id, chat_id, trial=False):
+    subscription_launch.require_available()
     if legacy(chat_id):
         raise ValueError('This group already has permanent access.')
     with db() as con:
@@ -250,6 +263,8 @@ def retry_countdown(account):
 
 def feature(chat_id, name):
     plan = group_plan(chat_id)
+    if not subscription_launch.available():
+        return plan is not None
     if plan and plan != 'legacy':
         with db() as con:
             custom = con.execute('SELECT p.features FROM peer_entitlements p JOIN customer_groups g USING(user_id) JOIN customer_access a USING(user_id) WHERE g.chat_id=? AND p.expires=a.expires', (chat_id,)).fetchone()

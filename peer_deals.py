@@ -4,6 +4,7 @@ import secrets
 import time
 from urllib.parse import urlencode
 import subscriptions as s
+import subscription_launch
 
 OWNER_ID = 7190533442
 OWNER_USERNAME = 'GRIMONEE'
@@ -20,6 +21,7 @@ def message(deal):
             'Please discuss the features, group limit and Telegram Stars price with me. I understand that sending a request does not activate access.')
 
 def request(user,chat_id,days,notes):
+    subscription_launch.require_available()
     if not 1 <= days <= 365 or chat_id >= 0 or len(notes)>1000:
         raise ValueError('Choose 1–365 days, a negative group ID, and a note of at most 1,000 characters.')
     now=int(time.time())
@@ -56,6 +58,7 @@ def validate_terms(con,deal,plan,days,limit,features):
     if count+(0 if assigned else 1)>limit: raise ValueError('The agreed group limit is below this customer’s connected group count.')
 
 def offer(owner_id,deal_id,plan,days,limit,features,amount,complimentary=False):
+    subscription_launch.require_available()
     if not is_owner(owner_id): raise PermissionError('Bot owner only.')
     if type(amount) is not int or not 0 <= amount <= 1000000 or (not complimentary and amount==0):
         raise ValueError('Paid quotes require 1–1,000,000 Stars. Use the separate complimentary grant for free access.')
@@ -99,6 +102,7 @@ def valid_invoice(payload,user_id,currency,amount):
     return True
 
 def invoice(deal_id,user_id):
+    subscription_launch.require_available()
     with s.db() as con:
         con.execute('BEGIN IMMEDIATE')
         deal=con.execute('SELECT * FROM peer_deals WHERE id=?',(deal_id,)).fetchone()

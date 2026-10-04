@@ -23,6 +23,7 @@ from telegram.error import TelegramError
 from supporters import verified_supporter, mark_ranking_supporters, mark_panel_supporters
 from developer_access import is_developer
 import subscriptions
+import subscription_launch
 import peer_deals
 from telegram import LabeledPrice
 from economy import member_message_periods, member_claim_streak, claim_streak_leaderboard, chatter_period_leaderboard, chatter_period_rank, member_rank
@@ -72,13 +73,16 @@ app.mount("/assets", StaticFiles(directory=STATIC_DIR), name="assets")
 
 @app.middleware("http")
 async def dashboard_cache_policy(request, call_next):
+    if request.url.path.startswith('/api/plans/') and not subscription_launch.available():
+        from fastapi.responses import JSONResponse
+        return JSONResponse({'detail':subscription_launch.UNAVAILABLE,'available':False}, status_code=503, headers={'Cache-Control':'no-store'})
     if request.method == 'POST' and request.url.path.startswith('/api/') and not request.url.path.startswith('/api/plans'):
         try:
             body = await request.json()
         except (ValueError, TypeError):
             body = {}
         chat_id = body.get('chat_id') if isinstance(body, dict) else None
-        if isinstance(chat_id, int) and not subscriptions.legacy(chat_id):
+        if subscription_launch.available() and isinstance(chat_id, int) and not subscriptions.legacy(chat_id):
             path = request.url.path
             level = 'advanced' if path.startswith('/api/developer') or path.startswith('/api/staff/access') or path.startswith('/api/staff/administrators') or path.startswith('/api/staff/visibility') or path == '/api/staff/account-review' or path == '/api/staff/member-activity' else 'basic' if path.startswith('/api/staff/media') or path in ('/api/dashboard','/api/staff','/api/staff/action','/api/staff/member-info') else 'economy'
             if path == '/api/staff/action' and body.get('command') in ('grant','setbal'):
@@ -744,6 +748,7 @@ async def dashboard_data(chat_id: int, user: dict) -> dict:
         "plan": subscriptions.group_plan(chat_id),
         "plan_features": {name: subscriptions.feature(chat_id,name) for name in peer_deals.FEATURES},
         "is_subscription_owner": peer_deals.is_owner(user['id']),
+        "subscriptions_available": subscription_launch.available(),
         "can_grant": member.status == ChatMemberStatus.OWNER or (
             member.status == ChatMemberStatus.ADMINISTRATOR and admin_permission(chat_id, user["id"], "command:grant")),
         "can_claim": (member.status not in ADMIN_STATUSES or admin_permission(chat_id, user["id"], "benefit:claims")) and (
@@ -812,7 +817,7 @@ async def index() -> FileResponse:
 
 @app.get('/plans', include_in_schema=False)
 async def plans_page():
-    return FileResponse(STATIC_DIR / 'plans.html')
+    return FileResponse(STATIC_DIR / ('plans.html' if subscription_launch.available() else 'plans-unavailable.html'))
 
 
 class PlanPurchase(AuthPayload):
@@ -829,11 +834,18 @@ class ReminderChoice(AuthPayload):
     enabled: bool
 
 
+def require_subscription_launch():
+    if not subscription_launch.available():
+        raise HTTPException(503, subscription_launch.UNAVAILABLE)
+
+
 @app.post('/api/plans')
 async def plans_status(payload: AuthPayload):
     user = authenticated_user(payload.init_data)
+    if not subscription_launch.available():
+        return {'available':False,'message':subscription_launch.UNAVAILABLE,'plans':{},'account':None,'peer_owner':peer_deals.is_owner(user['id'])}
     subscriptions.reminders(user['id'], subscriptions.status(user['id'])['reminders'])
-    return {'plans': subscriptions.PLANS, 'account': subscriptions.status(user['id']), 'peer_owner': peer_deals.is_owner(user['id'])}
+    return {'available':True,'plans': subscriptions.PLANS, 'account': subscriptions.status(user['id']), 'peer_owner': peer_deals.is_owner(user['id'])}
 
 
 class PeerRequest(AuthPayload):
@@ -872,6 +884,7 @@ async def verify_deal_group(chat_id,user_id):
 
 @app.post('/api/plans/p2p')
 async def peer_list(payload: AuthPayload):
+    require_subscription_launch()
     user=authenticated_user(payload.init_data)
     deals = peer_deals.list_deals(user['id'])
     async with Bot(BOT_TOKEN) as telegram_bot:
@@ -881,6 +894,7 @@ async def peer_list(payload: AuthPayload):
 
 @app.post('/api/plans/p2p/request')
 async def peer_request(payload: PeerRequest):
+    require_subscription_launch()
     user=authenticated_user(payload.init_data)
     await verify_deal_group(payload.chat_id,user['id'])
     try: result=peer_deals.request(user,payload.chat_id,payload.days,payload.notes.strip())
@@ -897,6 +911,7 @@ async def peer_request(payload: PeerRequest):
 
 @app.post('/api/plans/p2p/offer')
 async def peer_offer(payload: PeerOffer):
+    require_subscription_launch()
     user=authenticated_user(payload.init_data)
     if not peer_deals.is_owner(user['id']): raise HTTPException(403,'Only the bot owner can quote or grant custom deals.')
     try: deal=peer_deals.get(payload.deal_id)
@@ -917,6 +932,7 @@ async def peer_offer(payload: PeerOffer):
 
 @app.post('/api/plans/p2p/invoice')
 async def peer_invoice(payload: PeerInvoice):
+    require_subscription_launch()
     user=authenticated_user(payload.init_data)
     try: deal=peer_deals.invoice(payload.deal_id,user['id'])
     except ValueError as error: raise HTTPException(400,str(error))
@@ -928,6 +944,7 @@ async def peer_invoice(payload: PeerInvoice):
 
 @app.post('/api/plans/p2p/cancel')
 async def peer_cancel(payload: PeerInvoice):
+    require_subscription_launch()
     user=authenticated_user(payload.init_data)
     try: result=peer_deals.cancel(user['id'],payload.deal_id)
     except PermissionError as error: raise HTTPException(403,str(error))
@@ -945,6 +962,7 @@ async def peer_cancel(payload: PeerInvoice):
 
 @app.post('/api/plans/invoice')
 async def plans_invoice(payload: PlanPurchase):
+    require_subscription_launch()
     user = authenticated_user(payload.init_data)
     try:
         order, amount = subscriptions.create_order(user['id'], payload.plan, payload.months)
@@ -957,6 +975,7 @@ async def plans_invoice(payload: PlanPurchase):
 
 @app.post('/api/plans/group')
 async def plans_group(payload: PlanGroup):
+    require_subscription_launch()
     user = authenticated_user(payload.init_data)
     if payload.chat_id >= 0:
         raise HTTPException(400, 'Enter a Telegram group ID, not a user ID.')
@@ -977,6 +996,7 @@ async def plans_group(payload: PlanGroup):
 
 @app.post('/api/plans/reminders')
 async def plans_reminders(payload: ReminderChoice):
+    require_subscription_launch()
     user = authenticated_user(payload.init_data)
     subscriptions.reminders(user['id'], payload.enabled)
     return {'enabled': payload.enabled}
@@ -984,6 +1004,7 @@ async def plans_reminders(payload: ReminderChoice):
 
 @app.post('/api/plans/disconnect')
 async def plans_disconnect(payload: PlanGroup):
+    require_subscription_launch()
     user = authenticated_user(payload.init_data)
     subscriptions.detach(user['id'], payload.chat_id)
     return subscriptions.status(user['id'])
