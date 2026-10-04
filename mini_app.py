@@ -553,9 +553,7 @@ async def staff_visibility_action(payload: VisibilityAction):
 async def staff_members(payload: GroupPayload):
     from contextlib import closing
     user = authenticated_user(payload.init_data)
-    actor = await require_staff(payload.chat_id, user)
-    if actor.status != ChatMemberStatus.OWNER and not is_developer(user['id']):
-        raise HTTPException(403, 'Only the owner or developer can use this member picker.')
+    await require_staff(payload.chat_id, user)
     with closing(sqlite3.connect(DATABASE_PATH)) as database:
         database.row_factory = sqlite3.Row
         members = [dict(row) for row in database.execute(
