@@ -194,6 +194,64 @@ class DeveloperPermission(GroupPayload):
     enabled: bool
 
 
+class RestrictionChange(GroupPayload):
+    key: str
+    enabled: StrictBool
+
+
+async def require_restriction_developer(payload):
+    user = authenticated_user(payload.init_data)
+    if not is_developer(user['id']):
+        raise HTTPException(403, 'Developer access only.')
+    await require_group_member(payload.chat_id, user)
+    return user
+
+
+@app.post('/api/developer/restrictions')
+async def restriction_dashboard(payload: GroupPayload):
+    await require_restriction_developer(payload)
+    import bot as moderation
+    import group_restrictions
+    import media_controls
+    moderation.ensure_group(payload.chat_id)
+    rows = {}
+    tables = {'blocked_words': 'word', 'blockaz_terms': 'term', 'admin_permissions': 'user_id,capability,enabled', 'command_visibility': 'scope,command,enabled', 'approved_shared_values': 'value_kind,value'}
+    with closing(sqlite3.connect(DATABASE_PATH)) as db:
+        for table, columns in tables.items():
+            if db.execute('SELECT 1 FROM sqlite_master WHERE name=?', (table,)).fetchone():
+                try:
+                    rows[table] = [list(row) for row in db.execute(f'SELECT {columns} FROM {table} WHERE chat_id=?', (payload.chat_id,))]
+                except sqlite3.OperationalError:
+                    rows[table] = []
+    return {'mentions': group_restrictions.policy(DATABASE_PATH, payload.chat_id),
+            'settings': {'filter': moderation.filter_enabled(payload.chat_id), **{key: moderation.safety_feature_enabled(payload.chat_id, key) for key in ['antiflood', 'antiraid', 'cleanservice']}},
+            'media': media_controls.categories(DATABASE_PATH, payload.chat_id), 'individual_media': media_controls.individual_rules(DATABASE_PATH, payload.chat_id),
+            'records': rows, 'rules': moderation.group_rules(payload.chat_id),
+            'fixed': [f'Warnings: {moderation.AUTO_WARNING_THRESHOLD} trigger the existing 24-hour mute policy (Telegram cannot mute owners/admins).',
+                      f'Low-value spam: {moderation.LOW_VALUE_SPAM_LIMIT} messages in {moderation.LOW_VALUE_SPAM_WINDOW_SECONDS}s.',
+                      'Links and wallet addresses: administrator-approved sharing policy remains active.',
+                      'Subscription access, cashout limits, referral qualification and developer identity protection remain unchanged.'],
+            'note': 'Role switches below apply only to outside mentions. Other protections retain their own rules; existing media and administrator controls are available in their tabs.'}
+
+
+@app.post('/api/developer/restrictions/action')
+async def restriction_action(payload: RestrictionChange):
+    user = await require_restriction_developer(payload)
+    import bot as moderation
+    import group_restrictions
+    if payload.key.startswith('mention:'):
+        key = payload.key.split(':', 1)[1]
+        values = group_restrictions.policy(DATABASE_PATH, payload.chat_id)
+        if key not in values: raise HTTPException(400, 'Unknown mention restriction.')
+        values[key] = payload.enabled
+        group_restrictions.save(DATABASE_PATH, payload.chat_id, values, user['id'])
+    elif payload.key == 'filter': moderation.save_filter_state(payload.chat_id, payload.enabled)
+    elif payload.key in {'antiflood', 'antiraid', 'cleanservice'}:
+        moderation.save_safety_feature(payload.chat_id, payload.key, payload.enabled)
+    else: raise HTTPException(400, 'This restriction is not editable here.')
+    return {'message': 'Group restriction saved.'}
+
+
 @app.post("/api/developer/account-review")
 async def developer_account_review(payload: GroupPayload):
     from account_review import possible_multiple_accounts

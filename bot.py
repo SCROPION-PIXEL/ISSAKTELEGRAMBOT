@@ -21,6 +21,7 @@ from ai import remember_message, review_member_report, review_message, summarize
 from cards import balance_card, command_panel_avatar, chatters_comparison_card, details_card, leaderboard_card, leadership_card, podium_card, profile_card, streak_card, top_chatters_card
 from panel_avatars import member_avatars
 import media_controls
+import group_restrictions
 from developer_access import is_developer, developer_id
 from member_info import member_info, record_join
 from blocked_terms import add_term, match_term, first_notice
@@ -4840,6 +4841,23 @@ async def restricted_share_guard(update: Update, context: ContextTypes.DEFAULT_T
         raise ApplicationHandlerStop
 
 
+async def outside_mention_guard(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    chat, user, message = update.effective_chat, update.effective_user, update.effective_message
+    if not chat or chat.type not in GROUP_TYPES or not user or not message or not is_approved_group(chat.id):
+        return
+    try:
+        remove = await group_restrictions.should_delete(DB_PATH, chat, user, message, context.bot)
+    except TelegramError:
+        logger.warning('Could not verify mention membership in chat %s; leaving message unchanged', chat.id)
+        return
+    if remove:
+        try:
+            await message.delete()
+        except TelegramError:
+            logger.warning('Could not delete outside mention in chat %s', chat.id)
+        raise ApplicationHandlerStop
+
+
 async def enforce_low_value_spam(
     message,
     chat_id: int,
@@ -6222,6 +6240,7 @@ def main() -> None:
     app.add_handler(CommandHandler('plans', plans_command))
     app.add_handler(CommandHandler('paysupport', payment_support_command))
     app.add_handler(CommandHandler('stopreminders', stop_reminders_command))
+    app.add_handler(MessageHandler(filters.ChatType.GROUPS & (filters.TEXT | filters.CAPTION), outside_mention_guard), group=-6)
     app.add_handler(
         MessageHandler(
             filters.ChatType.GROUPS & (filters.TEXT | filters.CAPTION), restricted_share_guard
