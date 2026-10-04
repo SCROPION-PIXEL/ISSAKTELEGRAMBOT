@@ -1,0 +1,3 @@
+const message='Subscriptions and bot renting are currently unavailable.';
+document.querySelectorAll('[data-unavailable-view]').forEach(button=>{button.onclick=()=>{document.querySelectorAll('section').forEach(panel=>panel.hidden=panel.id!==button.dataset.unavailableView);document.querySelectorAll('[data-unavailable-view]').forEach(tab=>tab.setAttribute('aria-pressed',String(tab===button)));document.querySelector('#unavailable-status').textContent='';};});
+document.querySelectorAll('[data-unavailable-action]').forEach(button=>button.onclick=()=>{document.querySelector('#unavailable-status').textContent=message;});

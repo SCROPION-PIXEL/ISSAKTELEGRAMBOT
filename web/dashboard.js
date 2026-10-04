@@ -42,7 +42,7 @@ function decorateNavigation(){
 function decorateProfile(){
  const data=state.data,profile=$('#profile');profile.querySelectorAll('[data-home-extra]').forEach(n=>n.remove());
  for(const view of ['activity','referrals','top','cashout']){const tab=document.querySelector(`#nav button[data-view="${view}"]`);if(tab)tab.hidden=data.plan_features?.economy===false;}if(data.plan_features?.economy===false){document.querySelector('#nav button[data-view="profile"]').click();const note=el('p','Hobby includes the basic dashboard and moderation. Open Plans to unlock community rewards and rankings.');note.dataset.homeExtra='true';profile.append(note);}
- const plansLink=el('a','Plans & upgrades ↗');plansLink.href='/plans';plansLink.dataset.homeExtra='true';plansLink.style.cssText='display:block;margin:16px 0;color:#d6c4fa;font-size:13px';profile.append(plansLink);
+ const plansLink=el('a',data.subscriptions_available===false?'Rent Bot · Unavailable ↗':'Plans & upgrades ↗');plansLink.href='/plans';plansLink.dataset.homeExtra='true';plansLink.style.cssText='display:block;margin:16px 0;color:#d6c4fa;font-size:13px';profile.append(plansLink);
  if(!$('#identity img')){const fallback=el('div',data.profile.name.slice(0,1).toUpperCase());fallback.className='avatar-fallback';$('#identity').prepend(fallback);}
  const value=el('p','$'+(data.me.points/250).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2})+' cashout value');value.id='balance-value';value.dataset.homeExtra='true';profile.append(value);
  const actions=el('div','');actions.className='home-actions';actions.dataset.homeExtra='true';for(const [label,view]of [['View activity','activity'],['Invite friends','referrals']]){const button=el('button',label);button.type='button';button.dataset.homeView=view;button.onclick=()=>document.querySelector(`#nav button[data-view="${view}"]`).click();actions.append(button);}profile.append(actions);
@@ -63,7 +63,7 @@ async function loadStaff(){
  const intro=el('p','Choose a tool to manage this group.');
  section.append(heading,intro);
  const staffTabs=el('nav','');staffTabs.className='staff-tabs';staffTabs.setAttribute('aria-label','Staff views');
- if(state.data.is_subscription_owner){const rentals=el('a','🤝 Peer-to-Peer');rentals.href='/plans?peer=owner';rentals.style.cssText='color:#d6c4fa;padding:11px;font-size:12px;align-self:center';staffTabs.append(rentals);}
+ if(state.data.is_subscription_owner){const rentals=el('a',state.data.subscriptions_available===false?'Peer-to-Peer · Unavailable':'🤝 Peer-to-Peer');rentals.href='/plans?peer=owner';rentals.style.cssText='color:#d6c4fa;padding:11px;font-size:12px;align-self:center';staffTabs.append(rentals);}
  const overviewButton=el('button','Overview'),commandsButton=el('button','My Commands'),accessButton=el('button','Access');overviewButton.type=commandsButton.type=accessButton.type='button';staffTabs.append(overviewButton,commandsButton,accessButton);section.append(staffTabs);
  const controls=el('div','');controls.className='my-commands';controls.hidden=true;
  const overview=el('div','');overview.className='staff-overview';
