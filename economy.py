@@ -10,8 +10,6 @@ from pathlib import Path
 DATA_DIR = Path(__import__("os").getenv("BOT_DATA_DIR", "data"))
 DATABASE_PATH = DATA_DIR / "moderator.db"
 DAILY_REWARD_POINTS = 20
-MESSAGE_REWARD_POINTS = 1
-MESSAGE_REWARD_COOLDOWN_SECONDS = 60
 MESSAGE_COUNT_INTERVAL_SECONDS = 10
 JACKPOT_WIN_PERCENT = 5
 JACKPOT_MULTIPLIER = 10
@@ -137,13 +135,13 @@ def record_participation(
     username: str | None,
     countable: bool = True,
 ) -> bool:
-    """Register an activity event and count it only after the required message interval."""
+    """Count accepted activity for rankings/referrals; never award message coins."""
     now = _now()
     with connection() as database:
         database.execute("BEGIN IMMEDIATE")
         _upsert_member(database, chat_id, user_id, display_name, username)
         row = database.execute(
-            "SELECT last_message_reward_at, last_activity_message_at "
+            "SELECT last_activity_message_at "
             "FROM member_stats WHERE chat_id = ? AND user_id = ?",
             (chat_id, user_id),
         ).fetchone()
@@ -166,23 +164,6 @@ def record_participation(
                 message_count = member_message_days.message_count + 1
             """,
             (chat_id, user_id, _today()),
-        )
-        if now - row["last_message_reward_at"] < MESSAGE_REWARD_COOLDOWN_SECONDS:
-            return True
-        database.execute(
-            """
-            UPDATE member_stats
-            SET points = points + ?, last_message_reward_at = ?
-            WHERE chat_id = ? AND user_id = ?
-            """,
-            (MESSAGE_REWARD_POINTS, now, chat_id, user_id),
-        )
-        database.execute(
-            """
-            INSERT INTO point_ledger(chat_id, user_id, actor_user_id, amount, reason, created_at)
-            VALUES (?, ?, NULL, ?, 'participation', ?)
-            """,
-            (chat_id, user_id, MESSAGE_REWARD_POINTS, now),
         )
     return True
 

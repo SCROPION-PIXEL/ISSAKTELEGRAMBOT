@@ -5489,7 +5489,7 @@ NON_DELEGATABLE_OWNER_COMMANDS = {"permissions", "reset", "cashouts", "setbal", 
 BENEFIT_OPTIONS = [
     ("claims", "Daily claims and streaks"),
     ("referrals", "Referral links and earnings"),
-    ("activity", "Message activity and participation points"),
+    ("activity", "Message activity and chatter rankings (no coin rewards)"),
     ("grants", "Receive granted points"),
     ("welcome", "Joining bonus"),
     ("rankings", "Appear in ranking panels"),
