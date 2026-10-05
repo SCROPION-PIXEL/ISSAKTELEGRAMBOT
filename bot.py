@@ -199,6 +199,8 @@ low_value_spam_warnings: dict[tuple[int, int], float] = {}
 text_spam_windows: dict[tuple[int, int], deque[tuple[float, int]]] = defaultdict(deque)
 join_windows: dict[int, deque[float]] = defaultdict(deque)
 flood_notices: dict[tuple[int, int], float] = {}
+minute_spam_windows: dict[tuple[int, int], deque[float]] = defaultdict(deque)
+minute_spam_notices: dict[tuple[int, int], float] = {}
 raid_notices: dict[int, float] = {}
 unapproved_group_logs: set[int] = set()
 unapproved_group_notices: dict[int, float] = {}
@@ -1352,6 +1354,8 @@ def erase_member_records(chat_id: int, user_id: int) -> int:
         deleted = sum(connection.execute(statement, parameters).rowcount for statement, parameters in statements)
     # Reset in-memory anti-flood state too, so a just-erased member is immediately fresh.
     message_windows.pop((chat_id, user_id), None)
+    minute_spam_windows.pop((chat_id, user_id), None)
+    minute_spam_notices.pop((chat_id, user_id), None)
     flood_notices.pop((chat_id, user_id), None)
     low_value_spam_windows.pop((chat_id, user_id), None)
     low_value_spam_warnings.pop((chat_id, user_id), None)
@@ -4046,7 +4050,7 @@ async def approve_silent_rejoin(update: Update, context: ContextTypes.DEFAULT_TY
 
 def forget_group_runtime_records(chat_id: int) -> None:
     record_reset_epochs[chat_id] += 1
-    for store in (message_windows, low_value_spam_windows, low_value_spam_warnings, text_spam_windows, flood_notices):
+    for store in (message_windows, low_value_spam_windows, low_value_spam_warnings, text_spam_windows, flood_notices, minute_spam_windows, minute_spam_notices):
         for key in list(store):
             if key[0] == chat_id:
                 store.pop(key, None)
@@ -4987,6 +4991,44 @@ async def enforce_text_spam(
     except TelegramError:
         logger.warning("Could not post repeated text-spam notice in chat %s", chat_id)
     return True
+
+
+async def minute_spam_guard(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Warn members at ten new messages in a rolling minute, at most once per minute."""
+    message, chat, user = update.effective_message, update.effective_chat, update.effective_user
+    if (not message or not chat or not user or user.is_bot
+            or chat.type not in GROUP_TYPES or not is_approved_group(chat.id)
+            or update.edited_message or message.sender_chat):
+        return
+    if is_developer(user.id) or await is_admin(update, context):
+        return
+    now = time.monotonic()
+    key = (chat.id, user.id)
+    window = minute_spam_windows[key]
+    while window and now - window[0] >= 60:
+        window.popleft()
+    window.append(now)
+    # Limit memory even during a sustained flood.
+    while len(window) > 10:
+        window.popleft()
+    if len(window) < 10 or now - minute_spam_notices.get(key, float('-inf')) < 60:
+        return
+    minute_spam_notices[key] = now
+    warning_id = create_warning(chat.id, user.id, 0,
+                                'Automatic warning: 10 or more messages within 60 seconds.')
+    count = active_warning_count(chat.id, user.id)
+    escalation = await apply_warning_escalation(
+        chat.id, user, count, context, warning_created=warning_id is not None)
+    count = active_warning_count(chat.id, user.id)
+    try:
+        await context.bot.send_message(
+            chat.id,
+            f'{user.mention_html()}, please stop spamming. You sent 10 or more messages '
+            f'within one minute; slow down and combine your thoughts into fewer messages. '
+            f'{warning_record_notice(warning_id)}. Active warnings: '
+            f'{count}/{AUTO_WARNING_THRESHOLD}. {escalation}', parse_mode='HTML')
+    except TelegramError:
+        logger.warning('Could not post minute-spam warning in chat %s', chat.id)
 
 
 async def enforce_antiflood(message, chat_id: int, user_id: int, context: ContextTypes.DEFAULT_TYPE) -> bool:
@@ -6283,6 +6325,8 @@ def main() -> None:
     )
     app.add_handler(CommandHandler('groupid', group_id_command), group=-11)
     app.add_handler(MessageHandler(filters.ALL, subscription_guard), group=-10)
+    app.add_handler(MessageHandler(filters.ChatType.GROUPS & ~filters.StatusUpdate.ALL,
+                                   minute_spam_guard), group=-7)
     app.add_handler(CallbackQueryHandler(subscription_guard), group=-10)
     app.add_handler(PreCheckoutQueryHandler(stars_checkout), group=-10)
     app.add_handler(MessageHandler(filters.SUCCESSFUL_PAYMENT, stars_payment), group=-5)
