@@ -16,6 +16,7 @@ GAMMA = 'https://gamma-api.polymarket.com'
 COINBASE = 'https://api.exchange.coinbase.com'
 DURATIONS = (300, 900, 3600, 86400)
 ASSETS = ('BTC', 'ETH', 'SOL')
+STAKES = (5,10,20,30,40,50,100)
 _cache = {}
 _semaphore = asyncio.Semaphore(4)
 
@@ -31,6 +32,9 @@ def database(path):
 def initialize(path):
     with database(path) as db:
         db.executescript('''
+        CREATE TABLE IF NOT EXISTS demo_wallets(
+          chat_id INTEGER NOT NULL,user_id INTEGER NOT NULL,balance INTEGER NOT NULL DEFAULT 1000,
+          PRIMARY KEY(chat_id,user_id),CHECK(balance>=0));
         CREATE TABLE IF NOT EXISTS prediction_selections(
           chat_id INTEGER PRIMARY KEY, selected_at INTEGER NOT NULL,
           selected_by INTEGER NOT NULL, events TEXT NOT NULL);
@@ -44,6 +48,8 @@ def initialize(path):
           awarded INTEGER NOT NULL DEFAULT 0, settled_at INTEGER);
         CREATE INDEX IF NOT EXISTS prediction_member ON demo_predictions(chat_id,user_id,id);
         ''')
+        if 'stake' not in {r[1] for r in db.execute('PRAGMA table_info(demo_predictions)')}:
+            db.execute('ALTER TABLE demo_predictions ADD COLUMN stake INTEGER NOT NULL DEFAULT 0')
 
 
 async def fetch(url, params=None, ttl=15):
@@ -154,7 +160,9 @@ async def candles(asset, end=None, granularity=60):
                    for r in raw if len(r)>=5 and r[0] < end], key=lambda r:r['time'])
 
 
-def insert_prediction(path, chat_id, user, kind, target, question, choice, duration, closes, start=None):
+def insert_prediction(path, chat_id, user, kind, target, question, choice, duration, closes, start=None, stake=0):
+    if type(stake) is not int or stake not in (0,*STAKES):
+        raise HTTPException(400,'Choose a preset demo stake.')
     now = int(time.time())
     name = ' '.join(filter(None, [user.get('first_name'), user.get('last_name')])) or 'Member'
     with database(path) as db:
@@ -171,21 +179,29 @@ def insert_prediction(path, chat_id, user, kind, target, question, choice, durat
             raise HTTPException(409, 'Finish some of your pending predictions before adding more.')
         if closes <= now:
             raise HTTPException(409, 'This market has already closed.')
-        cursor = db.execute('INSERT INTO demo_predictions(chat_id,user_id,name,kind,target,question,choice,duration,created_at,closes_at,start_price) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
-                            (chat_id,user['id'],name,kind,target,question,choice,duration,now,closes,start))
-    return {'message':'Prediction locked. Correct prediction = 10 demo points; no coins are involved.', 'id':cursor.lastrowid,
+        db.execute('INSERT OR IGNORE INTO demo_wallets(chat_id,user_id) VALUES(?,?)',(chat_id,user['id']))
+        if db.execute('UPDATE demo_wallets SET balance=balance-? WHERE chat_id=? AND user_id=? AND balance>=?',
+                      (stake,chat_id,user['id'],stake)).rowcount!=1:
+            raise HTTPException(409,'Not enough demo points for this stake.')
+        cursor = db.execute('INSERT INTO demo_predictions(chat_id,user_id,name,kind,target,question,choice,duration,created_at,closes_at,start_price,stake) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+                            (chat_id,user['id'],name,kind,target,question,choice,duration,now,closes,start,stake))
+    return {'message':'Prediction locked using demo points only. Real coins are unchanged.', 'id':cursor.lastrowid,
             'closes_at':closes, 'start_price':start}
 
 
 def settle(path, prediction_id, winner, end=None):
     with database(path) as db:
         db.execute('BEGIN IMMEDIATE')
-        row = db.execute('SELECT choice,result FROM demo_predictions WHERE id=?', (prediction_id,)).fetchone()
+        row = db.execute('SELECT choice,result,stake,chat_id,user_id FROM demo_predictions WHERE id=?', (prediction_id,)).fetchone()
         if not row or row['result'] != 'pending':
             return
         result = 'tie' if winner == 'tie' else 'correct' if row['choice']==winner else 'incorrect'
+        payout = (row['stake']*2 if result=='correct' else row['stake'] if result=='tie' else 0) if row['stake'] else (10 if result=='correct' else 0)
+        if row['stake'] and payout:
+            db.execute('UPDATE demo_wallets SET balance=balance+? WHERE chat_id=? AND user_id=?',
+                       (payout,row['chat_id'],row['user_id']))
         db.execute('UPDATE demo_predictions SET result=?,awarded=?,end_price=?,settled_at=? WHERE id=? AND result="pending"',
-                   (result,10 if result=='correct' else 0,end,int(time.time()),prediction_id))
+                   (result,payout,end,int(time.time()),prediction_id))
 
 
 async def refresh_results(path, chat_id, user_id):
@@ -238,9 +254,11 @@ class CryptoPayload(GamePayload):
 
 class CryptoPick(CryptoPayload):
     choice: Literal['up','down']
+    stake: StrictInt
 
 
 class EventPick(GamePayload):
+    stake: StrictInt
     event_id: str = Field(pattern=r'^\d{1,20}$')
     market_id: str = Field(pattern=r'^\d{1,20}$')
     choice: str = Field(max_length=100)
@@ -266,9 +284,11 @@ def install(app,path,authenticate,member_guard,staff_guard):
                 return {**e,'unavailable':True}
         selected['events']=await asyncio.gather(*(live(e) for e in selected['events']))
         with database(path) as db:
+            db.execute('INSERT OR IGNORE INTO demo_wallets(chat_id,user_id) VALUES(?,?)',(payload.chat_id,user['id']))
+            balance=db.execute('SELECT balance FROM demo_wallets WHERE chat_id=? AND user_id=?',(payload.chat_id,user['id'])).fetchone()[0]
             history=[dict(r) for r in db.execute('SELECT * FROM demo_predictions WHERE chat_id=? AND user_id=? ORDER BY id DESC LIMIT 50', (payload.chat_id,user['id']))]
             score=db.execute('SELECT COALESCE(SUM(awarded),0) FROM demo_predictions WHERE chat_id=? AND user_id=?', (payload.chat_id,user['id'])).fetchone()[0]
-        return {**selected,'history':history,'score':score,'server_time':int(time.time()),'rules':'Free play. 10 demo points for a correct prediction, 0 for an incorrect result or tie. Demo points cannot be spent or cashed out.'}
+        return {**selected,'history':history,'score':score,'balance':balance,'stakes':STAKES,'server_time':int(time.time()),'rules':'Free play: 1,000 starting demo points per group. Stake is deducted when locked. Correct = 2× stake returned; incorrect = no return; crypto tie = stake refunded. Demo points cannot be converted to coins or cashed out. Older unstaked predictions keep their original scoring.'}
 
     @app.post('/api/games/crypto/chart')
     async def chart(payload:CryptoPayload):
@@ -280,16 +300,20 @@ def install(app,path,authenticate,member_guard,staff_guard):
     @app.post('/api/games/crypto/predict')
     async def crypto_pick(payload:CryptoPick):
         user=await authorize(payload)
+        if payload.stake not in STAKES:
+            raise HTTPException(400,'Choose 5, 10, 20, 30, 40, 50 or 100 demo points.')
         start=await quote(payload.asset)
         now=int(time.time())
         closes=(now//60+1)*60+payload.duration
         return insert_prediction(path,payload.chat_id,user,'crypto',payload.asset,
                                  f'{payload.asset}: {payload.choice.upper()} over {payload.duration//60} minutes',
-                                 payload.choice,payload.duration,closes,start)
+                                 payload.choice,payload.duration,closes,start,stake=payload.stake)
 
     @app.post('/api/games/event/predict')
     async def event_pick(payload:EventPick):
         user=await authorize(payload)
+        if payload.stake not in STAKES:
+            raise HTTPException(400,'Choose a preset demo stake.')
         selected=selection(path,payload.chat_id)
         if payload.event_id not in [e['id'] for e in selected['events']]:
             raise HTTPException(409,'This event is no longer in the group’s daily selection.')
@@ -297,7 +321,7 @@ def install(app,path,authenticate,member_guard,staff_guard):
         m=next((m for m in raw['markets'] if m['id']==payload.market_id),None)
         if not m or not m['playable'] or payload.choice not in m['outcomes']:
             raise HTTPException(409,'This outcome is unavailable or the market is closed.')
-        return insert_prediction(path,payload.chat_id,user,'event',m['id'],m['question'],payload.choice,0,m['closes_at'])
+        return insert_prediction(path,payload.chat_id,user,'event',m['id'],m['question'],payload.choice,0,m['closes_at'],stake=payload.stake)
 
     @app.post('/api/games/staff/catalogue')
     async def browse(payload:BrowsePayload):
