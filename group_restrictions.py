@@ -29,7 +29,7 @@ def save(path, chat_id, values, actor_id):
 def present(member):
     return member.status in {ChatMemberStatus.MEMBER, ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.OWNER} or (member.status == ChatMemberStatus.RESTRICTED and member.is_member)
 
-def mentions(message):
+def mentions(message,ignore_links=False):
     # Entity parsing excludes emails and /command@bot suffixes, and covers captions.
     names, ids = set(), set()
     for entities, text, parse in [(getattr(message, 'entities', ()) or (), getattr(message, 'text', '') or '', getattr(message, 'parse_entity', None)),
@@ -38,7 +38,7 @@ def mentions(message):
             value = parse(entity) if parse else text.encode('utf-16-le')[entity.offset*2:(entity.offset+entity.length)*2].decode('utf-16-le')
             if entity.type == 'mention': names.add(value.lstrip('@').casefold())
             elif entity.type == 'text_mention' and entity.user: ids.add(entity.user.id)
-            elif entity.type in {'url', 'text_link'}:
+            elif not ignore_links and entity.type in {'url', 'text_link'}:
                 link = entity.url if entity.type == 'text_link' else value
                 match = re.fullmatch(r'(?:https?://)?(?:t\.me|telegram\.me)/([a-zA-Z0-9_]{5,32})(?:/\d+)?/?', link or '', re.I)
                 if match and match[1].lower() not in {'addstickers', 'addemoji', 'share', 'proxy', 'socks', 'joinchat'}: names.add(match[1].casefold())
@@ -58,6 +58,10 @@ async def should_delete(path, chat, user, message, telegram_bot):
         actor = await telegram_bot.get_chat_member(chat.id, user.id)
         role = 'owner' if actor.status == ChatMemberStatus.OWNER else 'admin' if actor.status == ChatMemberStatus.ADMINISTRATOR else 'member'
     if not rules[role]: return False
+    if role in {'admin','owner'}:
+        # Staff may share outside links; direct @mentions retain their separate policy.
+        names,ids=mentions(message,ignore_links=True)
+        if not names and not ids:return False
     info = await telegram_bot.get_chat(chat.id)
     if getattr(info, 'username', None): names.discard(info.username.casefold())
     # Known usernames are always checked live; renamed/departed users are not trusted.

@@ -5273,18 +5273,18 @@ async def moderate_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         log_unapproved_group(chat)
         return
     ensure_group(chat.id)
-    if await enforce_media_controls(message, chat.id):
+    message_from_admin = await is_admin(update, context)
+    if not message_from_admin and await enforce_media_controls(message, chat.id):
         return
     text = message.text or message.caption
     if not text:
         return
-    message_from_admin = await is_admin(update, context)
     if not message_from_admin:
         # This is deliberately separate from activity rewards: deleted or low-value
         # text can still matter when a later spam report needs recent context.
         remember_member_message_text(chat.id, user.id, message.message_id, text)
     emoji_only = emoji_only_text(text)
-    if message_has_blocked_custom_emoji(chat.id, message):
+    if not message_from_admin and message_has_blocked_custom_emoji(chat.id, message):
         if not message_from_admin:
             text_spam_windows.pop((chat.id, user.id), None)
             record_participation(chat.id, user.id, user.full_name, user.username, countable=False)
@@ -5299,7 +5299,7 @@ async def moderate_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         except TelegramError:
             logger.exception("Could not delete a blocked custom-emoji message in chat %s", chat.id)
         return
-    if message_has_blocked_unicode_emoji(chat.id, text):
+    if not message_from_admin and message_has_blocked_unicode_emoji(chat.id, text):
         if not message_from_admin:
             text_spam_windows.pop((chat.id, user.id), None)
             record_participation(chat.id, user.id, user.full_name, user.username, countable=False)
@@ -5390,11 +5390,13 @@ async def moderate_sticker(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         log_unapproved_group(chat)
         return
     ensure_group(chat.id)
-    if await enforce_media_controls(message, chat.id):
-        return
     admin = await is_admin(update, context)
+    if not admin and await enforce_media_controls(message, chat.id):
+        return
     if admin and permission_enabled(chat.id, user.id, "benefit:activity", False):
         record_participation(chat.id, user.id, user.full_name, user.username, countable=False)
+    if admin:
+        return
     if not admin:
         text_spam_windows.pop((chat.id, user.id), None)
         record_participation(chat.id, user.id, user.full_name, user.username, countable=False)
@@ -5425,11 +5427,11 @@ async def moderate_animation(update: Update, context: ContextTypes.DEFAULT_TYPE)
     if not is_approved_group(chat.id):
         log_unapproved_group(chat)
         return
-    if await enforce_media_controls(message, chat.id):
-        return
     if await is_admin(update, context):
         if permission_enabled(chat.id, user.id, "benefit:activity", False):
             record_participation(chat.id, user.id, user.full_name, user.username, countable=False)
+        return
+    if await enforce_media_controls(message, chat.id):
         return
     text_spam_windows.pop((chat.id, user.id), None)
     record_participation(chat.id, user.id, user.full_name, user.username, countable=False)
