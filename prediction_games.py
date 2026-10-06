@@ -17,6 +17,11 @@ COINBASE = 'https://api.exchange.coinbase.com'
 DURATIONS = (300, 900, 3600, 86400)
 ASSETS = ('BTC', 'ETH', 'SOL')
 STAKES = (5,10,20,30,40,50,100)
+DEPARTMENTS = {'all':('All departments',None),'sports':('Sports',1),
+               'entertainment':('Entertainment',596),'politics':('Politics',2),
+               'crypto':('Crypto',21),'business':('Business & economy',100328),
+               'technology':('Technology',1401),'science':('Science',74),
+               'world':('World',101970)}
 _cache = {}
 _semaphore = asyncio.Semaphore(4)
 
@@ -117,15 +122,26 @@ def market(raw):
 
 def event(raw):
     return {'id':str(raw.get('id', '')), 'title':str(raw.get('title', ''))[:500],
+            'closes_at':timestamp(raw.get('endDate')),
             'slug':str(raw.get('slug', '')), 'markets':[market(m) for m in raw.get('markets', [])]}
 
 
-async def catalogue(cursor=''):
-    params = {'closed':'false', 'limit':20}
-    if cursor:
-        params['after_cursor'] = cursor
-    raw = await fetch(GAMMA + '/events/keyset', params, ttl=60)
-    return {'events':[event(e) for e in raw.get('events', [])], 'next':raw.get('next_cursor')}
+async def catalogue(cursor='', department='all'):
+    if department not in DEPARTMENTS:
+        raise HTTPException(400,'Choose an available department.')
+    if cursor and (not cursor.isdigit() or len(cursor)>7):
+        raise HTTPException(400,'Invalid event page. Return to the first page.')
+    offset=int(cursor or 0)
+    params = {'closed':'false','active':'true','limit':20,'offset':offset,
+              'order':'endDate','ascending':'true',
+              'end_date_min':datetime.now(timezone.utc).isoformat()}
+    tag=DEPARTMENTS[department][1]
+    if tag is not None:
+        params['tag_id']=tag
+    raw = await fetch(GAMMA + '/events', params, ttl=60)
+    return {'events':[event(e) for e in raw],
+            'next':str(offset+20) if len(raw)==20 else None,
+            'department':department}
 
 
 def selection(path, chat_id):
@@ -258,6 +274,7 @@ class GamePayload(BaseModel):
 
 
 class BrowsePayload(GamePayload):
+    department:str=Field('all',max_length=30)
     cursor: str = Field(default='', max_length=2048)
 
 
@@ -352,7 +369,7 @@ def install(app,path,authenticate,member_guard,staff_guard):
     @app.post('/api/games/staff/catalogue')
     async def browse(payload:BrowsePayload):
         await authorize(payload,True)
-        return await catalogue(payload.cursor)
+        return await catalogue(payload.cursor,payload.department)
 
     @app.post('/api/games/staff/select')
     async def choose(payload:SelectPayload):
