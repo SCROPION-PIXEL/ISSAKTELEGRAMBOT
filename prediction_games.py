@@ -147,14 +147,14 @@ async def catalogue(cursor='', department='all'):
 def selection(path, chat_id):
     with database(path) as db:
         row = db.execute('SELECT * FROM prediction_selections WHERE chat_id=?', (chat_id,)).fetchone()
-    return {'events':json.loads(row['events']) if row else [],
+    return {'events':json.loads(row['events'])[:3] if row else [],
             'unlock_at':row['selected_at'] + 86400 if row else 0}
 
 
 def save_selection(path, chat_id, user_id, events, now=None):
     now = int(time.time()) if now is None else now
-    if len(events) != 7 or len({e['id'] for e in events}) != 7:
-        raise HTTPException(400, 'Choose exactly seven different events.')
+    if len(events) != 3 or len({e['id'] for e in events}) != 3:
+        raise HTTPException(400, 'Choose exactly three different events.')
     with database(path) as db:
         db.execute('BEGIN IMMEDIATE')
         row = db.execute('SELECT selected_at FROM prediction_selections WHERE chat_id=?', (chat_id,)).fetchone()
@@ -162,7 +162,7 @@ def save_selection(path, chat_id, user_id, events, now=None):
             raise HTTPException(409, 'This group’s event selection is locked for 24 hours.')
         db.execute('INSERT OR REPLACE INTO prediction_selections VALUES(?,?,?,?)',
                    (chat_id, now, user_id, json.dumps(events)))
-    return {'message':'Seven events published. Selection locked for 24 hours.', 'unlock_at':now+86400}
+    return {'message':'Three events published. Selection locked for 24 hours.', 'unlock_at':now+86400}
 
 
 def positive_price(value):
@@ -201,6 +201,14 @@ def insert_prediction(path, chat_id, user, kind, target, question, choice, durat
     with database(path) as db:
         db.execute('BEGIN IMMEDIATE')
         # One active prediction per asset/duration, or one lifetime pick per external market.
+        if kind=='custom':
+            now=int(time.time())
+            custom=db.execute('SELECT * FROM custom_prediction_events WHERE id=? AND chat_id=?',(target,chat_id)).fetchone()
+            if not custom or custom['status']!='open' or custom['winner'] is not None or custom['closes_at']<=now or custom['accepts_until']<=now:
+                raise HTTPException(409,'This community event is no longer accepting predictions.')
+            index=0 if choice==custom['answer_a'] else 1 if choice==custom['answer_b'] else None
+            if index is None or profit_percent!=custom['rate_a' if index==0 else 'rate_b'] or closes!=custom['closes_at']:
+                raise HTTPException(409,'Event terms changed. Refresh before predicting.')
         existing = db.execute('SELECT id FROM demo_predictions WHERE chat_id=? AND user_id=? '
                               'AND kind=? AND target=? AND duration=? AND (?="event" OR result="pending")',
                               (chat_id,user['id'],kind,target,duration,kind)).fetchone()
@@ -252,7 +260,7 @@ async def refresh_results(path, chat_id, user_id):
                 end = positive_price(exact['price'])
                 winner = 'tie' if Decimal(end)==Decimal(row['start_price']) else 'up' if Decimal(end)>Decimal(row['start_price']) else 'down'
                 settle(path,row['id'],winner,end)
-            else:
+            elif row['kind']=='event':
                 raw = await fetch(GAMMA+'/markets/'+row['target'], ttl=60)
                 # Closed is not enough: disputed/unresolved events must remain pending.
                 if raw.get('closed') is True and raw.get('umaResolutionStatus')=='resolved':
@@ -279,7 +287,7 @@ class BrowsePayload(GamePayload):
 
 
 class SelectPayload(GamePayload):
-    event_ids: list[str] = Field(min_length=7, max_length=7)
+    event_ids: list[str] = Field(min_length=3, max_length=3)
 
 
 class CryptoPayload(GamePayload):
@@ -312,6 +320,9 @@ def install(app,path,authenticate,member_guard,staff_guard):
     @app.post('/api/games/overview')
     async def overview(payload:GamePayload):
         user=await authorize(payload)
+        from custom_prediction_events import process_deadlines, initialize as initialize_custom
+        initialize_custom(path)
+        process_deadlines(path)
         await refresh_results(path,payload.chat_id,user['id'])
         selected=selection(path,payload.chat_id)
         async def live(e):
@@ -374,8 +385,8 @@ def install(app,path,authenticate,member_guard,staff_guard):
     @app.post('/api/games/staff/select')
     async def choose(payload:SelectPayload):
         user=await authorize(payload,True)
-        if len(set(payload.event_ids))!=7 or any(not e.isdigit() or len(e)>20 for e in payload.event_ids):
-            raise HTTPException(400,'Choose seven different provider events.')
+        if len(set(payload.event_ids))!=3 or any(not e.isdigit() or len(e)>20 for e in payload.event_ids):
+            raise HTTPException(400,'Choose three different provider events.')
         if selection(path,payload.chat_id)['unlock_at']>time.time():
             raise HTTPException(409,'This group’s selection is still locked for 24 hours.')
         events=[event(raw) for raw in await asyncio.gather(*(fetch(GAMMA+'/events/'+e,ttl=0) for e in payload.event_ids))]

@@ -9,6 +9,8 @@ import json
 import os
 import sqlite3
 import time
+import asyncio
+from contextlib import asynccontextmanager, suppress
 from contextlib import closing
 from pathlib import Path
 from urllib.parse import parse_qsl
@@ -67,7 +69,24 @@ if not BOT_TOKEN:
 
 initialise_economy()
 initialize_cashouts(DATABASE_PATH)
-app = FastAPI(title="Group Pulse Mini App", docs_url=None, redoc_url=None)
+@asynccontextmanager
+async def game_lifespan(app):
+    from custom_prediction_events import run_deadlines
+    class GameMessenger:
+        async def send_message(self,*args,**kwargs):
+            async with Bot(BOT_TOKEN) as game_bot:
+                return await game_bot.send_message(*args,**kwargs)
+    # Telegram connectivity must never prevent local deadline refunds or app startup.
+    task=asyncio.create_task(run_deadlines(DATABASE_PATH,GameMessenger()))
+    try:
+        yield
+    finally:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+
+
+app = FastAPI(title="Group Pulse Mini App", docs_url=None, redoc_url=None,lifespan=game_lifespan)
 app.mount("/assets", StaticFiles(directory=STATIC_DIR), name="assets")
 
 
@@ -1092,3 +1111,5 @@ async def transfer(payload: TransferPayload) -> dict:
 # Separate tables and endpoints: demo games cannot modify spendable group coins.
 from prediction_games import install as install_prediction_games
 install_prediction_games(app, DATABASE_PATH, authenticated_user, require_group_member, require_staff)
+from custom_prediction_events import install as install_custom_prediction_events
+install_custom_prediction_events(app,DATABASE_PATH,authenticated_user,require_group_member,require_staff)
