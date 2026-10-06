@@ -1,0 +1,317 @@
+"""Free, non-redeemable prediction scores. Never reads or writes the coin ledger."""
+import asyncio
+import json
+import sqlite3
+import time
+from contextlib import closing, contextmanager
+from datetime import datetime, timezone
+from decimal import Decimal
+from typing import Literal
+
+import httpx
+from fastapi import HTTPException
+from pydantic import BaseModel, Field, StrictInt
+
+GAMMA = 'https://gamma-api.polymarket.com'
+COINBASE = 'https://api.exchange.coinbase.com'
+DURATIONS = (300, 900, 3600, 86400)
+ASSETS = ('BTC', 'ETH', 'SOL')
+_cache = {}
+_semaphore = asyncio.Semaphore(4)
+
+
+@contextmanager
+def database(path):
+    with closing(sqlite3.connect(path, timeout=15)) as db:
+        db.row_factory = sqlite3.Row
+        with db:
+            yield db
+
+
+def initialize(path):
+    with database(path) as db:
+        db.executescript('''
+        CREATE TABLE IF NOT EXISTS prediction_selections(
+          chat_id INTEGER PRIMARY KEY, selected_at INTEGER NOT NULL,
+          selected_by INTEGER NOT NULL, events TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS demo_predictions(
+          id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL,
+          user_id INTEGER NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL,
+          target TEXT NOT NULL, question TEXT NOT NULL, choice TEXT NOT NULL,
+          duration INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL,
+          closes_at INTEGER NOT NULL, start_price TEXT,
+          end_price TEXT, result TEXT NOT NULL DEFAULT 'pending',
+          awarded INTEGER NOT NULL DEFAULT 0, settled_at INTEGER);
+        CREATE INDEX IF NOT EXISTS prediction_member ON demo_predictions(chat_id,user_id,id);
+        ''')
+
+
+async def fetch(url, params=None, ttl=15):
+    key = (url, json.dumps(params or {}, sort_keys=True))
+    hit = _cache.get(key)
+    if hit and hit[0] > time.monotonic():
+        return hit[1]
+    async with _semaphore:
+        try:
+            async with httpx.AsyncClient(timeout=12, headers={'User-Agent':'BAN-Free-Prediction/1.0'}) as client:
+                response = await client.get(url, params=params)
+                response.raise_for_status()
+                data = response.json()
+        except (httpx.HTTPError, ValueError) as error:
+            raise HTTPException(503, 'Market data is temporarily unavailable. No prediction was changed; try again.') from error
+    if len(_cache) > 256:
+        _cache.clear()
+    _cache[key] = (time.monotonic() + ttl, data)
+    return data
+
+
+def array(value):
+    try:
+        parsed = json.loads(value) if isinstance(value, str) else value
+        return parsed if isinstance(parsed, list) else []
+    except ValueError:
+        return []
+
+
+def timestamp(value):
+    try:
+        return int(datetime.fromisoformat(value.replace('Z', '+00:00')).timestamp())
+    except (ValueError, TypeError, AttributeError):
+        return 0
+
+
+def market(raw):
+    outcomes = array(raw.get('outcomes'))
+    prices = array(raw.get('outcomePrices'))
+    end = timestamp(raw.get('endDate'))
+    playable = (raw.get('active') is True and not raw.get('closed')
+                and not raw.get('archived') and raw.get('acceptingOrders') is True
+                and end > time.time() and len(outcomes) == 2)
+    return {'id':str(raw.get('id', '')), 'question':str(raw.get('question', ''))[:500],
+            'rules':str(raw.get('description', ''))[:5000], 'outcomes':outcomes,
+            'prices':prices, 'closes_at':end, 'playable':playable}
+
+
+def event(raw):
+    return {'id':str(raw.get('id', '')), 'title':str(raw.get('title', ''))[:500],
+            'slug':str(raw.get('slug', '')), 'markets':[market(m) for m in raw.get('markets', [])]}
+
+
+async def catalogue(cursor=''):
+    params = {'closed':'false', 'limit':20}
+    if cursor:
+        params['after_cursor'] = cursor
+    raw = await fetch(GAMMA + '/events/keyset', params, ttl=60)
+    return {'events':[event(e) for e in raw.get('events', [])], 'next':raw.get('next_cursor')}
+
+
+def selection(path, chat_id):
+    with database(path) as db:
+        row = db.execute('SELECT * FROM prediction_selections WHERE chat_id=?', (chat_id,)).fetchone()
+    return {'events':json.loads(row['events']) if row else [],
+            'unlock_at':row['selected_at'] + 86400 if row else 0}
+
+
+def save_selection(path, chat_id, user_id, events, now=None):
+    now = int(time.time()) if now is None else now
+    if len(events) != 7 or len({e['id'] for e in events}) != 7:
+        raise HTTPException(400, 'Choose exactly seven different events.')
+    with database(path) as db:
+        db.execute('BEGIN IMMEDIATE')
+        row = db.execute('SELECT selected_at FROM prediction_selections WHERE chat_id=?', (chat_id,)).fetchone()
+        if row and now < row[0] + 86400:
+            raise HTTPException(409, 'This group’s event selection is locked for 24 hours.')
+        db.execute('INSERT OR REPLACE INTO prediction_selections VALUES(?,?,?,?)',
+                   (chat_id, now, user_id, json.dumps(events)))
+    return {'message':'Seven events published. Selection locked for 24 hours.', 'unlock_at':now+86400}
+
+
+def positive_price(value):
+    try:
+        price = Decimal(str(value))
+        if not price.is_finite() or price <= 0:
+            raise ValueError()
+        return str(price)
+    except Exception as error:
+        raise HTTPException(503, 'The price provider returned an invalid price.') from error
+
+
+async def quote(asset):
+    raw = await fetch(f'{COINBASE}/products/{asset}-USD/ticker', ttl=0)
+    if abs(time.time()-timestamp(raw.get('time'))) > 90:
+        raise HTTPException(503, 'Price feed is stale. Please try again later.')
+    return positive_price(raw.get('price'))
+
+
+async def candles(asset, end=None, granularity=60):
+    end = int(time.time()) if end is None else end
+    iso = lambda seconds:datetime.fromtimestamp(seconds, timezone.utc).isoformat()
+    raw = await fetch(f'{COINBASE}/products/{asset}-USD/candles',
+                      {'granularity':granularity, 'start':iso(end-120*granularity), 'end':iso(end)}, ttl=20)
+    if not isinstance(raw, list):
+        raise HTTPException(503, 'Chart data is unavailable.')
+    return sorted([{'time':int(r[0]), 'price':float(positive_price(r[4]))}
+                   for r in raw if len(r)>=5 and r[0] < end], key=lambda r:r['time'])
+
+
+def insert_prediction(path, chat_id, user, kind, target, question, choice, duration, closes, start=None):
+    now = int(time.time())
+    name = ' '.join(filter(None, [user.get('first_name'), user.get('last_name')])) or 'Member'
+    with database(path) as db:
+        db.execute('BEGIN IMMEDIATE')
+        # One active prediction per asset/duration, or one lifetime pick per external market.
+        existing = db.execute('SELECT id FROM demo_predictions WHERE chat_id=? AND user_id=? '
+                              'AND kind=? AND target=? AND duration=? AND (?="event" OR result="pending")',
+                              (chat_id,user['id'],kind,target,duration,kind)).fetchone()
+        if existing:
+            raise HTTPException(409, 'You already have a prediction for this market. Refresh My predictions.')
+        active = db.execute('SELECT COUNT(*) FROM demo_predictions WHERE chat_id=? AND user_id=? AND result="pending"',
+                            (chat_id,user['id'])).fetchone()[0]
+        if active >= 40:
+            raise HTTPException(409, 'Finish some of your pending predictions before adding more.')
+        if closes <= now:
+            raise HTTPException(409, 'This market has already closed.')
+        cursor = db.execute('INSERT INTO demo_predictions(chat_id,user_id,name,kind,target,question,choice,duration,created_at,closes_at,start_price) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+                            (chat_id,user['id'],name,kind,target,question,choice,duration,now,closes,start))
+    return {'message':'Prediction locked. Correct prediction = 10 demo points; no coins are involved.', 'id':cursor.lastrowid,
+            'closes_at':closes, 'start_price':start}
+
+
+def settle(path, prediction_id, winner, end=None):
+    with database(path) as db:
+        db.execute('BEGIN IMMEDIATE')
+        row = db.execute('SELECT choice,result FROM demo_predictions WHERE id=?', (prediction_id,)).fetchone()
+        if not row or row['result'] != 'pending':
+            return
+        result = 'tie' if winner == 'tie' else 'correct' if row['choice']==winner else 'incorrect'
+        db.execute('UPDATE demo_predictions SET result=?,awarded=?,end_price=?,settled_at=? WHERE id=? AND result="pending"',
+                   (result,10 if result=='correct' else 0,end,int(time.time()),prediction_id))
+
+
+async def refresh_results(path, chat_id, user_id):
+    with database(path) as db:
+        rows = [dict(r) for r in db.execute('SELECT * FROM demo_predictions WHERE chat_id=? AND user_id=? AND result="pending" AND closes_at<? LIMIT 40',
+                                           (chat_id,user_id,int(time.time())-30))]
+    async def resolve(row):
+        try:
+            if row['kind']=='crypto':
+                data = await candles(row['target'], row['closes_at'])
+                exact = next((r for r in data if r['time']==row['closes_at']-60), None)
+                if not exact:
+                    return  # Never substitute a later spot price.
+                end = positive_price(exact['price'])
+                winner = 'tie' if Decimal(end)==Decimal(row['start_price']) else 'up' if Decimal(end)>Decimal(row['start_price']) else 'down'
+                settle(path,row['id'],winner,end)
+            else:
+                raw = await fetch(GAMMA+'/markets/'+row['target'], ttl=60)
+                # Closed is not enough: disputed/unresolved events must remain pending.
+                if raw.get('closed') is True and raw.get('umaResolutionStatus')=='resolved':
+                    labels, prices = array(raw.get('outcomes')), array(raw.get('outcomePrices'))
+                    wins=[i for i,p in enumerate(prices) if Decimal(str(p))==1]
+                    if len(wins)==1 and len(labels)==len(prices) and all(Decimal(str(p)) in (0,1) for p in prices):
+                        settle(path,row['id'],labels[wins[0]])
+        except (HTTPException, ValueError, ArithmeticError):
+            return
+    try:
+        await asyncio.wait_for(asyncio.gather(*(resolve(row) for row in rows)), timeout=15)
+    except asyncio.TimeoutError:
+        pass  # Leave unfinished results pending and retry on the next refresh.
+
+
+class GamePayload(BaseModel):
+    init_data: str
+    chat_id: StrictInt
+
+
+class BrowsePayload(GamePayload):
+    cursor: str = Field(default='', max_length=2048)
+
+
+class SelectPayload(GamePayload):
+    event_ids: list[str] = Field(min_length=7, max_length=7)
+
+
+class CryptoPayload(GamePayload):
+    asset: Literal['BTC','ETH','SOL']
+    duration: Literal[300,900,3600,86400] = 300
+
+
+class CryptoPick(CryptoPayload):
+    choice: Literal['up','down']
+
+
+class EventPick(GamePayload):
+    event_id: str = Field(pattern=r'^\d{1,20}$')
+    market_id: str = Field(pattern=r'^\d{1,20}$')
+    choice: str = Field(max_length=100)
+
+
+def install(app,path,authenticate,member_guard,staff_guard):
+    initialize(path)
+
+    async def authorize(payload, staff=False):
+        user=authenticate(payload.init_data)
+        await (staff_guard if staff else member_guard)(payload.chat_id,user)
+        return user
+
+    @app.post('/api/games/overview')
+    async def overview(payload:GamePayload):
+        user=await authorize(payload)
+        await refresh_results(path,payload.chat_id,user['id'])
+        selected=selection(path,payload.chat_id)
+        async def live(e):
+            try:
+                return event(await fetch(GAMMA+'/events/'+e['id'], ttl=30))
+            except HTTPException:
+                return {**e,'unavailable':True}
+        selected['events']=await asyncio.gather(*(live(e) for e in selected['events']))
+        with database(path) as db:
+            history=[dict(r) for r in db.execute('SELECT * FROM demo_predictions WHERE chat_id=? AND user_id=? ORDER BY id DESC LIMIT 50', (payload.chat_id,user['id']))]
+            score=db.execute('SELECT COALESCE(SUM(awarded),0) FROM demo_predictions WHERE chat_id=? AND user_id=?', (payload.chat_id,user['id'])).fetchone()[0]
+        return {**selected,'history':history,'score':score,'server_time':int(time.time()),'rules':'Free play. 10 demo points for a correct prediction, 0 for an incorrect result or tie. Demo points cannot be spent or cashed out.'}
+
+    @app.post('/api/games/crypto/chart')
+    async def chart(payload:CryptoPayload):
+        await authorize(payload)
+        granularity=900 if payload.duration==86400 else 60
+        points=await candles(payload.asset,granularity=granularity)
+        return {'points':points,'price':await quote(payload.asset),'source':'Coinbase '+payload.asset+'-USD','server_time':int(time.time())}
+
+    @app.post('/api/games/crypto/predict')
+    async def crypto_pick(payload:CryptoPick):
+        user=await authorize(payload)
+        start=await quote(payload.asset)
+        now=int(time.time())
+        closes=(now//60+1)*60+payload.duration
+        return insert_prediction(path,payload.chat_id,user,'crypto',payload.asset,
+                                 f'{payload.asset}: {payload.choice.upper()} over {payload.duration//60} minutes',
+                                 payload.choice,payload.duration,closes,start)
+
+    @app.post('/api/games/event/predict')
+    async def event_pick(payload:EventPick):
+        user=await authorize(payload)
+        selected=selection(path,payload.chat_id)
+        if payload.event_id not in [e['id'] for e in selected['events']]:
+            raise HTTPException(409,'This event is no longer in the group’s daily selection.')
+        raw=event(await fetch(GAMMA+'/events/'+payload.event_id, ttl=0))
+        m=next((m for m in raw['markets'] if m['id']==payload.market_id),None)
+        if not m or not m['playable'] or payload.choice not in m['outcomes']:
+            raise HTTPException(409,'This outcome is unavailable or the market is closed.')
+        return insert_prediction(path,payload.chat_id,user,'event',m['id'],m['question'],payload.choice,0,m['closes_at'])
+
+    @app.post('/api/games/staff/catalogue')
+    async def browse(payload:BrowsePayload):
+        await authorize(payload,True)
+        return await catalogue(payload.cursor)
+
+    @app.post('/api/games/staff/select')
+    async def choose(payload:SelectPayload):
+        user=await authorize(payload,True)
+        if len(set(payload.event_ids))!=7 or any(not e.isdigit() or len(e)>20 for e in payload.event_ids):
+            raise HTTPException(400,'Choose seven different provider events.')
+        if selection(path,payload.chat_id)['unlock_at']>time.time():
+            raise HTTPException(409,'This group’s selection is still locked for 24 hours.')
+        events=[event(raw) for raw in await asyncio.gather(*(fetch(GAMMA+'/events/'+e,ttl=0) for e in payload.event_ids))]
+        if any(not any(m['playable'] for m in e['markets']) for e in events):
+            raise HTTPException(409,'One selected event has no open predictions. Replace it and try again.')
+        return save_selection(path,payload.chat_id,user['id'],events)

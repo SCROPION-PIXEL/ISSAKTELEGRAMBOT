@@ -1087,3 +1087,8 @@ async def transfer(payload: TransferPayload) -> dict:
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
     return {"recipient": recipient.user.full_name, "points": points, "amount": payload.amount}
+
+
+# Separate tables and endpoints: demo games cannot modify spendable group coins.
+from prediction_games import install as install_prediction_games
+install_prediction_games(app, DATABASE_PATH, authenticated_user, require_group_member, require_staff)
