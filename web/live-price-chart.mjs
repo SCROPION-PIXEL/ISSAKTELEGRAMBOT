@@ -41,9 +41,9 @@ export function mount({container,priceNode,asset,history,initialPrice,duration,a
   };ws.onclose=()=>{if(socket===ws){socket=null;schedule();}};ws.onerror=()=>{if(socket===ws)ws.close();};
  }
  function schedule(){if(disposed||!active()||document.hidden)return;badge.dataset.state='offline';badge.textContent='Feed disconnected · reconnecting…';clearTimeout(retry);retry=setTimeout(connect,Math.min(30000,1000*2**Math.min(attempt++,5)));}
- function visibility(){if(active()&&!document.hidden)connect();else{close();badge.textContent='Live feed paused';badge.dataset.state='paused';}}
+ function visibility(){if(active()&&!document.hidden){if(socket&&(socket.readyState>1||Date.now()-lastMessage>15000))close();connect();cancelAnimationFrame(frame);frame=0;touches.clear();pinch=null;dragging=false;pointer=null;request();}else{close();cancelAnimationFrame(frame);frame=0;badge.textContent='Live feed paused';badge.dataset.state='paused';}}
  const observer=new MutationObserver(visibility);observer.observe(document.querySelector('#games')||container,{attributes:true,attributeFilter:['hidden']});document.addEventListener('visibilitychange',visibility);
- const health=setInterval(()=>{if(!active()||document.hidden){close();return;}if(socket&&Date.now()-lastMessage>15000){close();schedule();}else if(lastTick&&Date.now()/1000-lastTick>30){badge.textContent='Waiting for a new trade · last '+new Date(lastTick*1000).toLocaleTimeString();badge.dataset.state='waiting';}},3000);
+ const health=setInterval(()=>{if(!active()||document.hidden){close();return;}if(!socket&&!retry){connect();request();}else if(socket&&(socket.readyState>1||Date.now()-lastMessage>15000)){close();schedule();}else if(lastTick&&Date.now()/1000-lastTick>30){badge.textContent='Waiting for a new trade · last '+new Date(lastTick*1000).toLocaleTimeString();badge.dataset.state='waiting';}},3000);
  request();visibility();
  return ()=>{disposed=true;close();clearInterval(health);cancelAnimationFrame(frame);resize.disconnect();observer.disconnect();document.removeEventListener('visibilitychange',visibility);canvas.removeEventListener('wheel',wheel);};
 }
