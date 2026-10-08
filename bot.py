@@ -3570,6 +3570,8 @@ async def setbal_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if target.is_bot:
         await owner_result("SETBAL was not applied. Bots do not have member coin balances.")
         return
+    if not await member_control_allowed(update, context, target):
+        return
     raw_amount = args[0].replace(",", "")
     if not raw_amount.isdigit():
         await owner_result("SETBAL was not applied. The amount must be a whole number of coins (0 or higher).")
@@ -3600,10 +3602,22 @@ async def give_points(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     if not await require_group_owner(update, context):
         return
     target = replied_user(update)
+    if target and not await member_control_allowed(update, context, target):
+        return
     if not target:
         await update.effective_message.reply_text("Reply to a member, then send /grant <points>.")
         return
-    if not await is_reward_eligible_user(update.effective_chat.id, target.id, context):
+    privileged = await is_group_owner(update, context)
+    if privileged:
+        try:
+            membership = await context.bot.get_chat_member(update.effective_chat.id, target.id)
+        except TelegramError:
+            await update.effective_message.reply_text("I could not verify that member right now.")
+            return
+        if target.is_bot or membership.status in {ChatMemberStatus.LEFT, ChatMemberStatus.BANNED}:
+            await update.effective_message.reply_text("Select a current group member, not a bot.")
+            return
+    if not privileged and not await is_reward_eligible_user(update.effective_chat.id, target.id, context):
         await update.effective_message.reply_text(
             "Administrators and the group owner cannot receive group points."
         )
@@ -3653,10 +3667,19 @@ async def info_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     await update.effective_message.reply_text(text, parse_mode="HTML")
 
 
+async def member_control_allowed(update, context, target) -> bool:
+    """Never let member-management commands modify the protected developer."""
+    if is_developer(target.id):
+        await update.effective_message.reply_text("The developer account is protected. No changes were made.")
+        return False
+    return True
+
 async def warn_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not await require_admin(update, context):
         return
     target = replied_user(update)
+    if target and not await member_control_allowed(update, context, target):
+        return
     if not target:
         await update.effective_message.reply_text("Reply to a member, then send /warn <reason>.")
         return
@@ -3665,7 +3688,7 @@ async def warn_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         return
     try:
         target_member = await context.bot.get_chat_member(update.effective_chat.id, target.id)
-        if target_member.status in ADMIN_STATUSES:
+        if target_member.status in ADMIN_STATUSES and not await is_group_owner(update, context):
             await update.effective_message.reply_text("I will not warn a group administrator.")
             return
     except TelegramError:
@@ -3702,6 +3725,8 @@ async def unwarn_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if not await require_admin(update, context):
         return
     target = replied_user(update)
+    if target and not await member_control_allowed(update, context, target):
+        return
     if not target or context.args:
         await update.effective_message.reply_text("Reply to a member's message, then send /unwarn to clear all their warnings.")
         return
@@ -3718,13 +3743,15 @@ async def ban(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not await require_admin(update, context):
         return
     target = replied_user(update)
+    if target and not await member_control_allowed(update, context, target):
+        return
     if not target:
         await update.effective_message.reply_text("Reply to a member, then send /ban.")
         return
     try:
         member = await context.bot.get_chat_member(update.effective_chat.id, target.id)
         if member.status in ADMIN_STATUSES:
-            await update.effective_message.reply_text("I will not ban a group administrator.")
+            await update.effective_message.reply_text("Telegram cannot ban an active administrator or group owner. Remove administrator rights first; no rights were changed.")
             return
         await context.bot.ban_chat_member(
         update.effective_chat.id, target.id, until_date=None, revoke_messages=True
@@ -3742,6 +3769,8 @@ async def mute(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not await require_admin(update, context):
         return
     target = replied_user(update)
+    if target and not await member_control_allowed(update, context, target):
+        return
     if not target:
         await update.effective_message.reply_text("Reply to a member, then send /mute [minutes].")
         return
@@ -3755,7 +3784,7 @@ async def mute(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     try:
         member = await context.bot.get_chat_member(update.effective_chat.id, target.id)
         if member.status in ADMIN_STATUSES:
-            await update.effective_message.reply_text("I will not mute a group administrator.")
+            await update.effective_message.reply_text("Telegram cannot mute an active administrator or group owner. Remove administrator rights first; no rights were changed.")
             return
         await context.bot.restrict_chat_member(
             update.effective_chat.id,
@@ -3864,6 +3893,8 @@ async def unmute(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not await require_admin(update, context):
         return
     target = replied_user(update)
+    if target and not await member_control_allowed(update, context, target):
+        return
     if not target:
         await update.effective_message.reply_text("Reply to a member, then send /unmute.")
         return
@@ -3896,6 +3927,9 @@ async def unban(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await update.effective_message.reply_text(
             "I could not find a banned member with that username. The member must have had a username when they were banned."
         )
+        return
+    if is_developer(user_id):
+        await update.effective_message.reply_text('The developer account is protected. No changes were made.')
         return
     member = banned_member_record(update.effective_chat.id, user_id)
     member_label = (
@@ -4154,6 +4188,8 @@ async def erase_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     if not await require_group_owner(update, context):
         return
     target = replied_user(update)
+    if target and not await member_control_allowed(update, context, target):
+        return
     if not target:
         await update.effective_message.reply_text("Reply to a member, then send /erase.")
         return
@@ -5220,6 +5256,8 @@ async def apply_warning_escalation(
     warning_created: bool = True,
 ) -> str:
     """Mute at three warnings, then reset them only after a successful restriction."""
+    if is_developer(member.id):
+        return 'The developer account is protected.'
     if warning_count == AUTO_WARNING_THRESHOLD and warning_created:
         try:
             current_member = await context.bot.get_chat_member(chat_id, member.id)

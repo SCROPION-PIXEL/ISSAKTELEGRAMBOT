@@ -597,12 +597,17 @@ async def staff_action(payload: StaffAction):
         raise HTTPException(403, "The owner has not permitted this command for you.")
     if payload.target_id <= 0:
         raise HTTPException(400, "Enter a valid member ID.")
+    if is_developer(payload.target_id):
+        raise HTTPException(403, 'The developer account is protected. No changes were made.')
+    privileged = is_developer(user['id']) or actor.status == ChatMemberStatus.OWNER
     async with Bot(BOT_TOKEN) as telegram_bot:
         target = await telegram_bot.get_chat_member(payload.chat_id, payload.target_id)
         if target.user.is_bot:
             raise HTTPException(400, "Select a member, not a bot.")
-        if command in {"warn", "mute", "ban"} and target.status in ADMIN_STATUSES:
+        if command in {"warn", "unwarn", "mute", "unmute", "ban", "unban"} and target.status in ADMIN_STATUSES and not privileged:
             raise HTTPException(403, "Group staff cannot be warned, muted or banned.")
+        if command in {'mute', 'ban', 'unmute'} and target.status in ADMIN_STATUSES:
+            raise HTTPException(400, 'Telegram cannot restrict an active administrator or group owner. Remove administrator rights first; no rights were changed.')
         if command in {"warn", "mute", "ban", "grant", "setbal"} and target.status in {ChatMemberStatus.LEFT, ChatMemberStatus.BANNED}:
             raise HTTPException(400, "This member is not currently in the group.")
         if command == "warn":
@@ -636,7 +641,7 @@ async def staff_action(payload: StaffAction):
             moderation.set_member_coin_balance(payload.chat_id, target.user.id, payload.amount, target.user.full_name, target.user.username, actor_id=user['id'])
             result = "Member balance assigned privately."
         else:
-            if target.status in ADMIN_STATUSES and not admin_permission(payload.chat_id, target.user.id, "benefit:grants"):
+            if target.status in ADMIN_STATUSES and not privileged and not admin_permission(payload.chat_id, target.user.id, "benefit:grants"):
                 raise HTTPException(403, "This staff member cannot receive granted coins.")
             try:
                 transfer_points(payload.chat_id, target.user.id, target.user.full_name, target.user.username, payload.amount, user["id"])
