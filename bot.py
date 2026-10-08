@@ -2191,7 +2191,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         "/duel <points> (reply) — challenge a member\n"
         "/leaderboard or /top — rich list\n/topchat — top chatters\n"
         "/myrace — your chatter-race position\n"
-        "/report <reason> (reply) — send a report to admins\n"
+        "/report [reason] (reply) — send a report to admins; reason optional\n"
         "/mywarns — view your active warnings\n"
         "/filters — see whether content filtering is active\n"
         "/app — open the Mini App\n/ask <question> — ask the AI assistant\n"
@@ -2225,7 +2225,7 @@ async def guide_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         "Use <b>/topchatters</b> to see <b>chatters for today</b> and "
         "<b>/chatters</b> to see <b>both today and the current month</b>.\n\n"
         "See anything violating <b>/rules</b>? Reply to that message and use "
-        "<b>/report &lt;reason&gt;</b> to send it to admins. They'll take it from there.\n\n"
+        "<b>/report</b> to send it to admins. You can add a reason if you wish.\n\n"
         "Use <b>/streak</b> to see the OGs. Spam won't work here!\n\n"
         "We'd also like you to be our <b>ambassador</b>! Use <b>/supporter</b> "
         "for bonus coins and an increased chance to win giveaways in the group.\n\n"
@@ -2876,8 +2876,8 @@ async def finish_report_review(
 async def report_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not await require_group_command(update, "Use /report by replying to a message in a group."):
         return
-    # A report reason can be sensitive. The command is never left in the group and
-    # every review outcome is sent privately to the current administrator list.
+    # Keep reporter identity, reasons and review outcomes private. Only a neutral
+    # acknowledgement is posted publicly as a reply to the reported message.
     report_message = update.effective_message
     await quietly_delete_message(report_message)
     reporter = update.effective_user
@@ -2898,8 +2898,9 @@ async def report_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     except TelegramError:
         return
     reason = command_argument(context)
-    if not reason or len(reason) > 600:
+    if len(reason) > 600:
         return
+    reason = reason.strip() or "No reason provided."
     source_text = (replied_message.text or replied_message.caption or "").strip()
     spam_report = report_reason_is_spam(reason)
     recent_messages = (
@@ -2923,6 +2924,14 @@ async def report_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     )
     if report_id is None:
         return
+    try:
+        await replied_message.reply_text(
+            f"{target.mention_html()}, your message has been reported for review. "
+            "This is not a warning; the report will be reviewed first.",
+            parse_mode="HTML",
+        )
+    except TelegramError:
+        logger.warning("Could not post report acknowledgement in chat %s", update.effective_chat.id)
     if not ai_is_configured():
         if route_member_report_to_admin_review(update.effective_chat.id, report_id):
             await notify_admins_privately_for_report(
