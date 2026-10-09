@@ -5312,6 +5312,126 @@ async def enforce_media_controls(message, chat_id):
     return True
 
 
+other_bot_notices: dict[tuple[int, int], float] = {}
+
+
+async def remove_other_bot(chat_id, user, telegram_bot) -> bool:
+    """Ban only verified bot identities; never touch this bot or a human."""
+    if not user.is_bot or user.id == telegram_bot.id or is_developer(user.id):
+        return False
+    try:
+        confirmed = await telegram_bot.ban_chat_member(chat_id, user.id, revoke_messages=True)
+        if confirmed:
+            return True
+    except TelegramError:
+        logger.warning("Could not remove other bot %s from group %s", user.id, chat_id)
+    key = (chat_id, user.id)
+    now = time.monotonic()
+    if now - other_bot_notices.get(key, -3600) >= 3600:
+        other_bot_notices[key] = now
+        try:
+            await telegram_bot.send_message(
+                chat_id,
+                f"Bot protection: I could not ban bot ID {user.id}. "
+                "If it is an administrator, the owner must remove its admin rights first. "
+                "Also check that I have Ban users permission. No admin rights were changed.",
+            )
+        except TelegramError:
+            logger.warning("Could not deliver other-bot protection notice in %s", chat_id)
+    return False
+
+
+async def other_bot_guard(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    chat = update.effective_chat
+    if not chat or chat.type not in GROUP_TYPES or not is_approved_group(chat.id):
+        return
+    message = update.effective_message
+    candidates = {}
+    message_from_other_bot = False
+    if message:
+        author = getattr(message, "from_user", None)
+        if author and author.is_bot and author.id != context.bot.id:
+            candidates[author.id] = author
+            message_from_other_bot = True
+        for joined in getattr(message, "new_chat_members", ()) or ():
+            if joined.is_bot and joined.id != context.bot.id:
+                candidates[joined.id] = joined
+        # A human reply exposes an existing bot without deleting the human's message.
+        replied = getattr(message, "reply_to_message", None)
+        author = getattr(replied, "from_user", None)
+        if author and author.is_bot and author.id != context.bot.id:
+            candidates[author.id] = author
+    membership = getattr(update, "chat_member", None)
+    if membership:
+        current = membership.new_chat_member
+        if current.status not in {ChatMemberStatus.LEFT, ChatMemberStatus.BANNED}:
+            candidates[current.user.id] = current.user
+    removed = False
+    for candidate in candidates.values():
+        if candidate.is_bot:
+            removed = await remove_other_bot(chat.id, candidate, context.bot) or removed
+    if message and (message_from_other_bot or (removed and getattr(message, "new_chat_members", None))):
+        try:
+            await message.delete()
+        except TelegramError:
+            logger.warning("Could not delete other-bot message in %s", chat.id)
+    if message_from_other_bot:
+        raise ApplicationHandlerStop
+
+
+async def scan_other_bot_admins(telegram_bot, chat_id) -> int:
+    """return_bots is sent through api_kwargs for compatibility with the installed SDK."""
+    count = 0
+    try:
+        admins = await telegram_bot.get_chat_administrators(
+            chat_id, api_kwargs={"return_bots": True}
+        )
+        for entry in admins:
+            if entry.user.is_bot and entry.user.id != telegram_bot.id:
+                count += int(await remove_other_bot(chat_id, entry.user, telegram_bot))
+    except TelegramError:
+        logger.warning("Could not scan existing bot administrators in %s", chat_id)
+    return count
+
+
+async def scan_existing_other_bots(telegram_bot) -> None:
+    for chat_id in set(registered_group_ids()) | approved_group_ids():
+        if is_approved_group(chat_id):
+            await scan_other_bot_admins(telegram_bot, chat_id)
+
+
+async def removebots_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not await require_admin(update, context):
+        return
+    chat_id = update.effective_chat.id
+    if context.args:
+        if len(context.args) != 1 or not context.args[0].isdigit():
+            await update.effective_message.reply_text("Use /removebots <numeric bot ID>, or reply to a bot's message.")
+            return
+        try:
+            target = (await context.bot.get_chat_member(chat_id, int(context.args[0]))).user
+        except TelegramError:
+            await update.effective_message.reply_text("I could not verify that bot ID in this group.")
+            return
+    else:
+        target = replied_user(update)
+    if target:
+        if not target.is_bot or target.id == context.bot.id or is_developer(target.id):
+            await update.effective_message.reply_text("Only other bots can be removed; people and this bot are protected.")
+            return
+        removed = await remove_other_bot(chat_id, target, context.bot)
+        await update.effective_message.reply_text(
+            "Other bot banned." if removed else
+            "Bot was not banned. Demote it if it is an admin, and check my Ban users permission."
+        )
+    else:
+        removed = await scan_other_bot_admins(context.bot, chat_id)
+        await update.effective_message.reply_text(
+            f"Bot-admin scan finished. Banned: {removed}. "
+            "For other existing bots, reply to their message with /removebots or use /removebots <numeric bot ID>. "
+            "Active bot admins must be demoted first."
+        )
+
 BLOCKED_MESSAGE_SCRIPTS = (
     "CJK", "HIRAGANA", "KATAKANA", "HANGUL", "BOPOMOFO",
     "ARABIC", "HEBREW", "CYRILLIC", "DEVANAGARI", "BENGALI",
@@ -5603,6 +5723,7 @@ ADMIN_MENU_COMMANDS = MEMBER_MENU_COMMANDS + [
     BotCommand("mute", "Mute a replied member"),
     BotCommand("unmute", "Unmute a replied member"),
     BotCommand("ban", "Ban a replied member"),
+    BotCommand('removebots', 'Remove other bots; reply or give bot ID'),
     BotCommand("unban", "Unban by @username"),
     BotCommand("antiflood", "Control flood protection"),
     BotCommand("antiraid", "Control raid alerts"),
@@ -6137,6 +6258,7 @@ async def start_bot_services(application: Application) -> None:
     application.bot_data["warning_reset_task"] = asyncio.create_task(daily_warning_reset_loop())
     await configure_command_menu(application)
     await configure_private_app(application.bot)
+    await scan_existing_other_bots(application.bot)
     if subscription_launch.available():
         application.bot_data['subscription_reminders'] = asyncio.create_task(subscription_reminder_loop(application.bot))
 
@@ -6420,6 +6542,9 @@ def main() -> None:
         .post_shutdown(stop_bot_services)
         .build()
     )
+    app.add_handler(MessageHandler(filters.ChatType.GROUPS, other_bot_guard), group=-13)
+    app.add_handler(ChatMemberHandler(other_bot_guard, ChatMemberHandler.CHAT_MEMBER), group=-13)
+    app.add_handler(CommandHandler("removebots", removebots_command))
     app.add_handler(MessageHandler(filters.ChatType.GROUPS & (filters.TEXT | filters.CAPTION), language_script_guard), group=-12)
     app.add_handler(CommandHandler('groupid', group_id_command), group=-11)
     app.add_handler(MessageHandler(filters.ALL, subscription_guard), group=-10)
