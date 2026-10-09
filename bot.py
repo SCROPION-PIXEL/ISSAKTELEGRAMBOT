@@ -5312,6 +5312,54 @@ async def enforce_media_controls(message, chat_id):
     return True
 
 
+BLOCKED_MESSAGE_SCRIPTS = (
+    "CJK", "HIRAGANA", "KATAKANA", "HANGUL", "BOPOMOFO",
+    "ARABIC", "HEBREW", "CYRILLIC", "DEVANAGARI", "BENGALI",
+    "GURMUKHI", "GUJARATI", "ORIYA", "TAMIL", "TELUGU", "KANNADA",
+    "MALAYALAM", "SINHALA", "THAI", "LAO", "TIBETAN", "MYANMAR",
+    "KHMER", "MONGOLIAN", "ARMENIAN", "GEORGIAN", "SYRIAC", "THAANA",
+    "LIMBU", "TAI", "BALINESE", "JAVANESE",
+    "SUNDANESE", "BUGINESE", "BATAK", "CHAM", "LEPCHA", "MEETEI",
+    "OL CHIKI", "SAURASHTRA", "KAITHI", "BRAHMI", "CHAKMA", "SHARADA",
+    "KHOJKI", "KHUDAWADI", "GRANTHA", "NEWA", "TIRHUTA", "SIDDHAM",
+    "MODI", "TAKRI", "AHOM", "DOGRA", "NANDINAGARI", "MASARAM GONDI",
+    "GUNJALA GONDI", "MAKASAR", "KAWI", "NAG MUNDARI",
+)
+
+
+def has_blocked_message_script(text: str) -> bool:
+    """Detect selected writing systems, not ethnicity or reliable language identity."""
+    import unicodedata
+    for character in text:
+        if unicodedata.category(character)[0] not in {"L", "M"}:
+            continue
+        name = unicodedata.name(character, "")
+        if any(name.startswith(script + " ") for script in BLOCKED_MESSAGE_SCRIPTS):
+            return True
+    return False
+
+
+async def language_script_guard(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    message, chat, user = update.effective_message, update.effective_chat, update.effective_user
+    if not message or not chat or chat.type not in GROUP_TYPES:
+        return
+    if user and (user.is_bot or is_developer(user.id)):
+        return
+    if not is_approved_group(chat.id):
+        return
+    text = message.text or message.caption or ""
+    if not has_blocked_message_script(text):
+        return
+    try:
+        await message.delete()
+    except Forbidden:
+        logger.warning("Missing delete-message permission for script filter in chat %s", chat.id)
+    except TelegramError:
+        logger.warning("Could not delete script-filtered message in chat %s", chat.id)
+    # Do not run commands, award activity, or issue warnings for a rejected message,
+    # even if Telegram could not delete it. No message contents are logged.
+    raise ApplicationHandlerStop
+
 async def moderate_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     message, chat, user = update.effective_message, update.effective_chat, update.effective_user
     if not message or not chat or not user or user.is_bot or chat.type not in GROUP_TYPES:
@@ -6372,6 +6420,7 @@ def main() -> None:
         .post_shutdown(stop_bot_services)
         .build()
     )
+    app.add_handler(MessageHandler(filters.ChatType.GROUPS & (filters.TEXT | filters.CAPTION), language_script_guard), group=-12)
     app.add_handler(CommandHandler('groupid', group_id_command), group=-11)
     app.add_handler(MessageHandler(filters.ALL, subscription_guard), group=-10)
     app.add_handler(MessageHandler(filters.ChatType.GROUPS & ~filters.StatusUpdate.ALL,

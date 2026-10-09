@@ -252,6 +252,7 @@ async def restriction_dashboard(payload: GroupPayload):
             'records': rows, 'rules': moderation.group_rules(payload.chat_id),
             'fixed': [f'Warnings: {moderation.AUTO_WARNING_THRESHOLD} trigger the existing 24-hour mute policy (Telegram cannot mute owners/admins).',
                       f'Low-value spam: {moderation.LOW_VALUE_SPAM_LIMIT} messages in {moderation.LOW_VALUE_SPAM_WINDOW_SECONDS}s.',
+                      'Selected Asian scripts, Arabic, Hebrew and Cyrillic: text and captions are deleted for members, admins and owners; developer exempt. No warnings. Romanized text is not detected.',
                       'Links and wallet addresses: administrator-approved sharing policy remains active.',
                       'Subscription access, cashout limits, referral qualification and developer identity protection remain unchanged.'],
             'note': 'Role switches below apply only to outside mentions. Other protections retain their own rules; existing media and administrator controls are available in their tabs.'}
