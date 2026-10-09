@@ -601,6 +601,7 @@ def chatters_comparison_card(
     month_rank: int | None,
     month_messages: int,
     avatars: dict[int, bytes] | None = None,
+    public_view: bool = False,
 ) -> BytesIO:
     """Render the requested side-by-side top-ten chatters board."""
     height = 1015
@@ -627,7 +628,8 @@ def chatters_comparison_card(
         else:
             draw.rounded_rectangle((x, 324, x + width, 369), radius=10, fill=CARD_ALT, outline=LINE, width=1)
             draw.text((x + 22, 337), "No accepted messages yet.", fill=MUTED, font=_font(17))
-        _chatter_member_place(draw, x, 840, width, rank, messages, highlight)
+        if not public_view:
+            _chatter_member_place(draw, x, 840, width, rank, messages, highlight)
 
     footer = "LIVE POSITIONS UPDATE WITH EACH ACCEPTED GROUP MESSAGE"
     footer_font = _font(14, bold=True)

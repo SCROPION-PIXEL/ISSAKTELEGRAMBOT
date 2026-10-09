@@ -6217,6 +6217,89 @@ async def configure_command_menu(application: Application) -> None:
         logger.exception("Could not configure Telegram command menus")
 
 
+RANKING_POST_INTERVAL = 2 * 60 * 60
+
+
+def claim_ranking_post(chat_id, kind, now):
+    with database() as connection:
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS ranking_post_schedule "
+            "(chat_id INTEGER, kind TEXT, next_due REAL NOT NULL, PRIMARY KEY(chat_id,kind))"
+        )
+        connection.execute(
+            "INSERT OR IGNORE INTO ranking_post_schedule VALUES (?,?,?)",
+            (chat_id, kind, now + RANKING_POST_INTERVAL),
+        )
+        result = connection.execute(
+            "UPDATE ranking_post_schedule SET next_due=? WHERE chat_id=? AND kind=? AND next_due<=?",
+            (now + 300, chat_id, kind, now),
+        )
+        return result.rowcount == 1
+
+
+def finish_ranking_post(chat_id, kind, now):
+    with database() as connection:
+        connection.execute(
+            "UPDATE ranking_post_schedule SET next_due=? WHERE chat_id=? AND kind=?",
+            (now + RANKING_POST_INTERVAL, chat_id, kind),
+        )
+
+
+async def publish_scheduled_ranking(telegram_bot, chat_id, kind):
+    from types import SimpleNamespace
+    chat = await telegram_bot.get_chat(chat_id)
+    if chat.type not in GROUP_TYPES:
+        return
+    excluded = await ranking_excluded_admins(chat_id, SimpleNamespace(bot=telegram_bot))
+    if kind == "leaderboard":
+        entries = leaderboard(chat_id, "points", limit=10, excluded_ids=excluded)
+        await mark_ranking_supporters(telegram_bot, entries)
+        avatars = await member_avatars(telegram_bot, entries)
+        panel = await asyncio.to_thread(
+            leaderboard_card, "Points leaderboard", chat.title or "Group ranking",
+            entries, "points", "points", None, animated=False, avatars=avatars,
+        )
+    else:
+        today = chatter_period_leaderboard(chat_id, "today", limit=10, excluded_ids=excluded)
+        month = chatter_period_leaderboard(chat_id, "month", limit=10, excluded_ids=excluded)
+        await mark_ranking_supporters(telegram_bot, today + month)
+        avatars = await member_avatars(telegram_bot, today + month)
+        panel = await asyncio.to_thread(
+            chatters_comparison_card, chat.title or "Group activity",
+            today, month, None, 0, None, 0, avatars=avatars, public_view=True,
+        )
+    sent = await telegram_bot.send_photo(
+        chat_id, photo=panel,
+        caption="📊 Chatters · Two-hour update" if kind == "chatters" else "🏆 Leaderboard · Two-hour update",
+    )
+    if not sent:
+        raise RuntimeError("Ranking delivery was not confirmed")
+
+
+async def scheduled_ranking_tick(telegram_bot):
+    groups = set(registered_group_ids()) | approved_group_ids()
+    for chat_id in sorted(groups):
+        if not is_approved_group(chat_id) or not subscriptions.feature(chat_id, "economy"):
+            continue
+        for kind in ("chatters", "leaderboard"):
+            if not claim_ranking_post(chat_id, kind, time.time()):
+                continue
+            try:
+                await publish_scheduled_ranking(telegram_bot, chat_id, kind)
+                finish_ranking_post(chat_id, kind, time.time())
+            except Exception:
+                # Each panel retries after five minutes; failure cannot stop other groups.
+                logger.warning("Scheduled %s delivery failed in group %s", kind, chat_id)
+
+
+async def scheduled_ranking_loop(telegram_bot):
+    while True:
+        try:
+            await scheduled_ranking_tick(telegram_bot)
+        except Exception:
+            logger.warning("Scheduled ranking cycle failed; retrying next minute")
+        await asyncio.sleep(60)
+
 async def start_bot_services(application: Application) -> None:
     """Catch up missed midnight resets and start the daily reset service."""
     reset_expired_warnings()
@@ -6225,6 +6308,7 @@ async def start_bot_services(application: Application) -> None:
     await configure_command_menu(application)
     await configure_private_app(application.bot)
     await scan_existing_other_bots(application.bot)
+    application.bot_data['ranking_post_task'] = asyncio.create_task(scheduled_ranking_loop(application.bot))
     if subscription_launch.available():
         application.bot_data['subscription_reminders'] = asyncio.create_task(subscription_reminder_loop(application.bot))
 
@@ -6250,6 +6334,10 @@ async def configure_private_app(bot):
 
 
 async def stop_bot_services(application: Application) -> None:
+    ranking_task = application.bot_data.pop('ranking_post_task', None)
+    if ranking_task is not None:
+        ranking_task.cancel()
+        await asyncio.gather(ranking_task, return_exceptions=True)
     reminder_task = application.bot_data.pop('subscription_reminders', None)
     if reminder_task is not None:
         reminder_task.cancel()
