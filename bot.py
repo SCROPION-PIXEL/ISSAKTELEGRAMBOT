@@ -4429,7 +4429,7 @@ async def blockaz_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         return
     await update.effective_message.reply_text(
         ("Banned word/phrase added: " if added else "Already blocked: ") + term +
-        "\nFirst use: message deletion and notice. Further uses: recorded warnings. Three warnings trigger a 24-hour mute."
+        "\nMatching messages are deleted only. No notices, warnings or automatic mutes."
     )
 
 
@@ -4443,20 +4443,6 @@ async def enforce_blockaz(message, chat_id, user, context):
         logger.warning("Could not delete /blockaz message in %s; check Delete messages permission", chat_id)
         return True
     record_participation(chat_id, user.id, user.full_name, user.username, countable=False)
-    if first_notice(DB_PATH, chat_id, user.id):
-        text = (f"{user.mention_html()}, your message was deleted because you used banned words. "
-                "This is your first notice. Next time a warning will be recorded; three warnings trigger a 24-hour mute.")
-    else:
-        warning_id = create_warning(chat_id, user.id, 0, "Repeated banned word/phrase: " + term)
-        count = active_warning_count(chat_id, user.id)
-        escalation = await apply_warning_escalation(chat_id, user, count, context, warning_created=warning_id is not None)
-        count = active_warning_count(chat_id, user.id)
-        text = (f"{user.mention_html()}, your message was deleted for banned words and {warning_record_notice(warning_id)}. "
-                f"Active warnings: {count}/3. {escape(escalation)}")
-    try:
-        await context.bot.send_message(chat_id, text, parse_mode="HTML")
-    except TelegramError:
-        logger.warning("Could not announce /blockaz notice in %s", chat_id)
     return True
 
 
@@ -5547,26 +5533,6 @@ async def moderate_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -
                 logger.warning("Missing delete-message permission in chat %s", chat.id)
             except TelegramError:
                 logger.exception("Could not delete blocked message in chat %s", chat.id)
-            warning_id = create_warning(
-                chat.id,
-                user.id,
-                0,
-                "Automatic warning: prohibited language, solicitation, scam request, or promotion.",
-            )
-            warning_count = active_warning_count(chat.id, user.id)
-            escalation = await apply_warning_escalation(
-                chat.id, user, warning_count, context, warning_created=warning_id is not None
-            )
-            warning_count = active_warning_count(chat.id, user.id)
-            try:
-                await context.bot.send_message(
-                    chat.id,
-                    f"{user.mention_html()}, your message was removed and {warning_record_notice(warning_id)}. "
-                    f"Active warnings: {warning_count}/{AUTO_WARNING_THRESHOLD}. {escalation}",
-                    parse_mode="HTML",
-                )
-            except TelegramError:
-                logger.warning("Could not post automatic warning notice in chat %s", chat.id)
             return
     if not message_from_admin:
         spam_level = text_spam_level(text)
@@ -5716,7 +5682,7 @@ MEMBER_MENU_COMMANDS = [
 ]
 
 ADMIN_MENU_COMMANDS = MEMBER_MENU_COMMANDS + [
-    BotCommand("blockaz", "Block a word or phrase with notice then warnings"),
+    BotCommand("blockaz", "Delete messages containing a blocked word or phrase"),
     BotCommand("info", "Look up a member by reply, username or ID"),
     BotCommand("warn", "Warn a replied member; optional reason"),
     BotCommand("unwarn", "Clear all warnings for a replied member"),
