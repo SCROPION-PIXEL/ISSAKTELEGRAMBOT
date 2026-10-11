@@ -1599,9 +1599,10 @@ def text_without_shared_values(text: str | None) -> str:
 
 
 def has_countable_words(text: str | None) -> bool:
-    """Activity needs readable word content; emojis, punctuation, and numbers alone do not count."""
+    """Activity needs at least three words; links, wallets, emojis and numbers do not count as words."""
     candidate = text_without_shared_values(text)
-    return any(character.isalpha() for character in candidate)
+    words = re.findall(r"[^\W\d_]+(?:['’-][^\W\d_]+)*", candidate, flags=re.UNICODE)
+    return len(words) >= 3
 
 
 def normalise_share_text(text: str | None) -> str:
