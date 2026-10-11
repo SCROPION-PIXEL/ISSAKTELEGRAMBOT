@@ -32,7 +32,7 @@ from economy import member_message_periods, member_claim_streak, claim_streak_le
 from cashout_store import initialize_cashouts, reserve_cashout, mark_cashout_notified, release_undelivered_cashout, CashoutError, CASHOUT_METHODS
 from cashout_flow import CashoutFlow
 from pydantic import StrictInt, StrictBool, Field
-from economy import pending_referrer, qualify_referral_record, daily_reward_amount
+from economy import pending_referrer, qualify_referral_record, daily_reward_amount, referral_progress
 
 from economy import (
     DAILY_REWARD_POINTS,
@@ -408,7 +408,9 @@ async def staff_dashboard(payload: GroupPayload):
         for record in referrals:
             record["claims"] = database.execute("SELECT COUNT(*) FROM daily_claims WHERE chat_id=? AND user_id=? AND claimed_on>=date(?,'unixepoch')", (payload.chat_id, record["referee_id"], record["created_at"])).fetchone()[0]
             record["messages"] = database.execute("SELECT COALESCE(SUM(message_count),0) FROM member_message_days WHERE chat_id=? AND user_id=? AND activity_date>=date(?,'unixepoch')", (payload.chat_id, record["referee_id"], record["created_at"])).fetchone()[0]
+            record['progress'] = referral_progress(database, payload.chat_id, record)
     async with Bot(BOT_TOKEN) as telegram_bot:
+        await explain_referral_eligibility(telegram_bot, payload.chat_id, referrals)
         await mark_panel_supporters(telegram_bot, referrals, 'referrer_id', 'referrer_supporter')
         await mark_panel_supporters(telegram_bot, referrals, 'referee_id', 'supporter')
     if not owner:
@@ -653,6 +655,33 @@ async def staff_action(payload: StaffAction):
     return {"message": result}
 
 
+async def explain_referral_eligibility(telegram_bot, chat_id, records):
+    """Showing progress never grants or modifies a reward."""
+    eligibility = {}
+    for record in records:
+        if record.get("qualified_at"):
+            continue
+        uid = record["referrer_id"]
+        if uid not in eligibility:
+            try:
+                member = await telegram_bot.get_chat_member(chat_id, uid)
+                if member.status in {ChatMemberStatus.LEFT, ChatMemberStatus.BANNED}:
+                    problem = "Inviter is no longer in the group."
+                elif getattr(member.user, "is_bot", False):
+                    problem = "Bot accounts cannot receive referral rewards."
+                elif member.status in ADMIN_STATUSES and not admin_permission(chat_id, uid, "benefit:referrals"):
+                    problem = "Referral benefits are not enabled for the inviter's staff account."
+                elif subscriptions.group_plan(chat_id) == "hobby":
+                    problem = "Referral rewards are not enabled for this group's plan."
+                else:
+                    problem = ""
+                eligibility[uid] = problem
+            except TelegramError:
+                eligibility[uid] = "Inviter eligibility could not be verified; confirmation must wait."
+        if eligibility[uid]:
+            p = record["progress"]
+            p["reason"] = eligibility[uid] + " " + ("Activity requirements are met." if p["activity_met"] else p["reason"])
+
 def authenticated_user(init_data: str) -> dict:
     """Verify Telegram WebApp initData before trusting its user or chat fields."""
     pairs = dict(parse_qsl(init_data, keep_blank_values=True))
@@ -760,9 +789,11 @@ async def dashboard_data(chat_id: int, user: dict) -> dict:
         for invite in invites:
             invite["claims"] = database.execute("SELECT COUNT(*) FROM daily_claims WHERE chat_id=? AND user_id=? AND claimed_on>=date(?, 'unixepoch')", (chat_id, invite["referee_id"], invite["created_at"])).fetchone()[0]
             invite["messages"] = database.execute("SELECT COALESCE(SUM(message_count),0) FROM member_message_days WHERE chat_id=? AND user_id=? AND activity_date>=date(?, 'unixepoch')", (chat_id, invite["referee_id"], invite["created_at"])).fetchone()[0]
+            invite['progress'] = referral_progress(database, chat_id, invite)
     async with Bot(BOT_TOKEN) as telegram_bot:
         await mark_ranking_supporters(telegram_bot, [entry for entries in boards.values() for entry in entries])
         profile_supporter = await verified_supporter(telegram_bot, user['id'], display_name(user))
+        await explain_referral_eligibility(telegram_bot, chat_id, invites)
         await mark_panel_supporters(telegram_bot, invites, 'referee_id')
     return {
         "group": {"id": chat_id, "title": title},

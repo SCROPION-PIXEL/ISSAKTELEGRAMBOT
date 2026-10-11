@@ -198,6 +198,27 @@ def daily_reward_amount(chat_id, user_id):
     return DAILY_REWARD_POINTS + claim_loyalty_bonus(dates, datetime.fromisoformat(_today()).date())
 
 
+def referral_progress(database, chat_id, referral):
+    """Read-only progress using the exact claim dates and payment message windows."""
+    joined = datetime.fromtimestamp(referral["created_at"], timezone.utc).date().isoformat()
+    dates = [r[0] for r in database.execute("SELECT claimed_on FROM daily_claims WHERE chat_id=? AND user_id=? AND claimed_on>=? ORDER BY claimed_on", (chat_id, referral["referee_id"], joined))]
+    windows = []
+    for index, day in enumerate(dates):
+        run = [day]
+        for previous in reversed(dates[max(0, index-2):index]):
+            if (datetime.fromisoformat(run[0]).date()-datetime.fromisoformat(previous).date()).days != 1:
+                break
+            run.insert(0, previous)
+        count = database.execute("SELECT COALESCE(SUM(message_count),0) FROM member_message_days WHERE chat_id=? AND user_id=? AND activity_date BETWEEN ? AND ?", (chat_id, referral["referee_id"], run[0], run[-1])).fetchone()[0]
+        windows.append((len(run), count, run[0], run[-1]))
+    days, messages, start, end = max(windows, key=lambda w: (w[0],w[1],w[3]), default=(0,0,None,None))
+    met = days == 3 and messages >= 30
+    reason = ("Confirmed; reward recorded." if referral.get("qualified_at") else
+              "No three consecutive claim days yet. Needs 30 accepted messages within the same three-day window." if days < 3 else
+              "No completed three-consecutive-claim-day window has 30 accepted messages." if messages < 30 else
+              "Activity requirements met; awaiting the next eligible claim/message confirmation.")
+    return dict(claim_days=days,window_messages=messages,window_start=start,window_end=end,activity_met=met,reason=reason)
+
 def qualify_referral_record(chat_id, referee_id, reward):
     """Atomically qualify and pay once after an eligible three-day activity run."""
     with connection() as database:
