@@ -2204,7 +2204,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             "/ban, /mute [minutes], /unmute (reply)\n"
             "/warn [reason] (reply), /unwarn (reply; clear all warnings)\n"
             "/addword, /removeword, /words\n/filter on|off\n"
-            "/setrules <text> — update member-visible rules\n/settings\n"
+            "/setrules — owner/developer: update rules privately\n/settings\n"
             "/give <points> (reply) — grant points\n"
             "/ai on|off|status, /summary\n/reports — review member and AI reports"
             "\n/dismissreport member|ai <ID> — close a reviewed report"
@@ -4494,18 +4494,94 @@ async def filter_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     )
 
 
+def rules_edit_database():
+    """Create durable private prompts without changing existing rules."""
+    with database() as connection:
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS pending_rules_edits "
+            "(user_id INTEGER PRIMARY KEY, chat_id INTEGER NOT NULL, prompt_id INTEGER NOT NULL, expires REAL NOT NULL)"
+        )
+
+
 async def setrules_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not await require_admin(update, context):
+    from telegram import ForceReply
+    chat, user = update.effective_chat, update.effective_user
+    if not chat or chat.type not in GROUP_TYPES or not user or not is_approved_group(chat.id):
+        await update.effective_message.reply_text("Send /setrules inside the group whose rules you want to replace.")
         return
-    rules = command_argument(context)
-    if not rules or len(rules) > 3_500:
-        await update.effective_message.reply_text(
-            "Usage: /setrules <group rules, up to 3,500 characters>"
+    await quietly_delete_message(update.effective_message)
+    if not await is_owner_for_chat(chat.id, user.id, context):
+        await send_private_admin_message(user.id, "Only this group's owner or the developer can replace its rules.", context)
+        return
+    ensure_group(chat.id)
+    rules_edit_database()
+    try:
+        prompt = await context.bot.send_message(
+            user.id,
+            f"UPDATE GROUP RULES\n\nGroup: {chat.title or chat.id}\nGroup ID: {chat.id}\n\n"
+            "Reply to this message with the complete new rules (up to 3,500 characters). "
+            "Your reply will replace all existing rules for this group, not append to them.\n\n"
+            "This request expires in 15 minutes. Use /cancelrules to cancel.",
+            reply_markup=ForceReply(selective=True, input_field_placeholder="Type the complete new group rules"),
+            parse_mode=None,
+        )
+    except TelegramError:
+        await context.bot.send_message(
+            chat.id, "Owner/developer: open the bot privately, press Start, then send /setrules in this group again. Existing rules are unchanged."
         )
         return
-    save_group_rules(update.effective_chat.id, rules)
-    await update.effective_message.reply_text("✅ Group rules updated. Members can now read them with /rules.")
+    with database() as connection:
+        connection.execute(
+            "INSERT OR REPLACE INTO pending_rules_edits VALUES (?,?,?,?)",
+            (user.id, chat.id, prompt.message_id, time.time() + 900),
+        )
 
+
+async def private_rules_reply(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    chat, user, message = update.effective_chat, update.effective_user, update.effective_message
+    if not chat or chat.type != ChatType.PRIVATE or not user or not message:
+        return
+    text = message.text or ""
+    command = text.split(" ", 1)[0].split("@", 1)[0].lower()
+    if command.startswith("/") and command != "/cancelrules":
+        return
+    rules_edit_database()
+    with database() as connection:
+        request = connection.execute(
+            "SELECT chat_id,prompt_id,expires FROM pending_rules_edits WHERE user_id=?", (user.id,)
+        ).fetchone()
+    if not request:
+        return
+    group_id, prompt_id, expires = request
+    if command == "/cancelrules" or expires <= time.time():
+        with database() as connection:
+            connection.execute("DELETE FROM pending_rules_edits WHERE user_id=?", (user.id,))
+        await message.reply_text("Rules update cancelled. Existing rules are unchanged." if command == "/cancelrules" else
+                                 "This request expired. Send /setrules in the group again. Existing rules are unchanged.")
+        raise ApplicationHandlerStop
+    replied = getattr(message, "reply_to_message", None)
+    if not replied or replied.message_id != prompt_id:
+        return
+    if not is_approved_group(group_id) or not await is_owner_for_chat(group_id, user.id, context):
+        with database() as connection:
+            connection.execute("DELETE FROM pending_rules_edits WHERE user_id=?", (user.id,))
+        await message.reply_text("You no longer have permission to update this group's rules. No rules were changed.")
+        raise ApplicationHandlerStop
+    rules = text.strip()
+    if not rules or len(rules) > 3500:
+        await message.reply_text("Reply to the original request with text containing 1–3,500 characters. Existing rules are unchanged.")
+        raise ApplicationHandlerStop
+    # Consume exactly this prompt and replace only its bound group's rules in one transaction.
+    with database() as connection:
+        claimed = connection.execute(
+            "DELETE FROM pending_rules_edits WHERE user_id=? AND chat_id=? AND prompt_id=? AND expires>?",
+            (user.id, group_id, prompt_id, time.time()),
+        )
+        if claimed.rowcount != 1:
+            raise ApplicationHandlerStop
+        connection.execute("UPDATE group_settings SET rules=? WHERE chat_id=?", (rules, group_id))
+    await message.reply_text("✅ Rules replaced. Members will now see the new rules when they use /rules.", parse_mode=None)
+    raise ApplicationHandlerStop
 
 async def safety_command(
     update: Update, context: ContextTypes.DEFAULT_TYPE, feature: str, title: str, description: str
@@ -5698,12 +5774,12 @@ ADMIN_MENU_COMMANDS = MEMBER_MENU_COMMANDS + [
     BotCommand("blocksticker", "Block the replied sticker or emoji"),
     BotCommand("reports", "Review moderation reports"),
     BotCommand("dismissreport", "Dismiss a reviewed report"),
-    BotCommand("setrules", "Update group rules"),
     BotCommand("erase", "Owner only: reset a replied member"),
     BotCommand("purge", "Owner only: delete tracked messages below a reply"),
 ]
 
 OWNER_MENU_COMMANDS = ADMIN_MENU_COMMANDS + [
+    BotCommand('setrules', 'Owner/developer: replace rules privately'),
     BotCommand("setbal", "Owner only: set a replied member's coins"),
     BotCommand("cashouts", "Owner: review pending withdrawals privately"),
     BotCommand("clear", "Clear messages above a reply; keep the replied message"),
@@ -5715,8 +5791,8 @@ OWNER_MENU_COMMANDS = ADMIN_MENU_COMMANDS + [
 ]
 
 
-OWNER_CAPABILITIES = {"grant", "erase", "purge", "clear", "banned", "permissions", "reset", "cashouts", "setbal", "hidecom"}
-NON_DELEGATABLE_OWNER_COMMANDS = {"permissions", "reset", "cashouts", "setbal", "hidecom"}
+OWNER_CAPABILITIES = {"setrules", "grant", "erase", "purge", "clear", "banned", "permissions", "reset", "cashouts", "setbal", "hidecom"}
+NON_DELEGATABLE_OWNER_COMMANDS = {"setrules", "permissions", "reset", "cashouts", "setbal", "hidecom"}
 BENEFIT_OPTIONS = [
     ("claims", "Daily claims and streaks"),
     ("referrals", "Referral links and earnings"),
@@ -6603,6 +6679,7 @@ def main() -> None:
     app.add_handler(MessageHandler(filters.ChatType.GROUPS & (filters.TEXT | filters.CAPTION), language_script_guard), group=-12)
     app.add_handler(CommandHandler('groupid', group_id_command), group=-11)
     app.add_handler(MessageHandler(filters.ALL, subscription_guard), group=-10)
+    app.add_handler(MessageHandler(filters.ChatType.PRIVATE, private_rules_reply), group=-8)
     app.add_handler(MessageHandler(filters.ChatType.GROUPS & ~filters.StatusUpdate.ALL,
                                    minute_spam_guard), group=-7)
     app.add_handler(CallbackQueryHandler(subscription_guard), group=-10)
