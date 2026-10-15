@@ -4494,6 +4494,173 @@ async def filter_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     )
 
 
+def broadcast_database():
+    with database() as connection:
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS pending_broadcasts "
+            "(user_id INTEGER PRIMARY KEY, chat_id INTEGER NOT NULL, channel_id INTEGER NOT NULL, "
+            "prompt_id INTEGER NOT NULL, expires REAL NOT NULL)"
+        )
+
+
+def remember_broadcast_delivery(group_id, channel_id, channel_message_id, group_message_id):
+    with database() as connection:
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS broadcast_deliveries "
+            "(group_id INTEGER, channel_id INTEGER, channel_message_id INTEGER, group_message_id INTEGER, "
+            "expires REAL, PRIMARY KEY(group_id,channel_id,channel_message_id))"
+        )
+        connection.execute("DELETE FROM broadcast_deliveries WHERE expires<=?", (time.time(),))
+        connection.execute("INSERT OR REPLACE INTO broadcast_deliveries VALUES (?,?,?,?,?)",
+                           (group_id,channel_id,channel_message_id,group_message_id,time.time()+86400))
+
+
+async def deduplicate_broadcast_forward(update, context):
+    message, chat = update.effective_message, update.effective_chat
+    if not message or not chat or not getattr(message,"is_automatic_forward",False):
+        return
+    origin = getattr(message,"forward_origin",None)
+    channel = getattr(origin,"chat",None)
+    channel_message_id = getattr(origin,"message_id",None)
+    if not channel or not channel_message_id:
+        return
+    with database() as connection:
+        if not connection.execute("SELECT 1 FROM sqlite_master WHERE name='broadcast_deliveries'").fetchone():
+            return
+        row = connection.execute(
+            "SELECT group_message_id FROM broadcast_deliveries "
+            "WHERE group_id=? AND channel_id=? AND channel_message_id=? AND expires>?",
+            (chat.id,channel.id,channel_message_id,time.time()),
+        ).fetchone()
+    if not row:
+        return
+    try:
+        if row[0] != message.message_id:
+            await context.bot.delete_message(chat.id,row[0])
+        with database() as connection:
+            connection.execute("DELETE FROM broadcast_deliveries WHERE group_id=? AND channel_id=? AND channel_message_id=?",
+                               (chat.id,channel.id,channel_message_id))
+    except TelegramError:
+        logger.warning("Could not remove duplicate broadcast in group %s",chat.id)
+    raise ApplicationHandlerStop
+
+async def broadcast_destinations(telegram_bot, group_id):
+    group = await telegram_bot.get_chat(group_id)
+    channel_id = getattr(group, "linked_chat_id", None)
+    if group.type not in GROUP_TYPES or not channel_id:
+        raise ValueError("This group has no linked channel. Link a channel to this group first.")
+    channel = await telegram_bot.get_chat(channel_id)
+    if channel.type != ChatType.CHANNEL or getattr(channel, "linked_chat_id", None) != group_id:
+        raise ValueError("I could not verify this group's linked channel. Nothing was posted.")
+    membership = await telegram_bot.get_chat_member(channel_id, telegram_bot.id)
+    if membership.status != ChatMemberStatus.ADMINISTRATOR or not getattr(membership, "can_post_messages", False):
+        raise ValueError("Make me an administrator in the linked channel with Post messages permission first.")
+    return group, channel
+
+
+async def broadcast_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    from telegram import ForceReply
+    if not await require_admin(update, context):
+        return
+    chat, user = update.effective_chat, update.effective_user
+    await quietly_delete_message(update.effective_message)
+    try:
+        group, channel = await broadcast_destinations(context.bot, chat.id)
+    except (ValueError, TelegramError) as error:
+        notice = str(error) if isinstance(error, ValueError) else "I could not verify the linked channel or my posting access. Nothing was posted."
+        await update.effective_message.reply_text(notice, parse_mode=None)
+        return
+    broadcast_database()
+    try:
+        prompt = await context.bot.send_message(
+            user.id,
+            f"BROADCAST ANNOUNCEMENT\n\nGroup: {group.title or group.id}\n"
+            f"Linked channel: {channel.title or channel.id}\n\n"
+            "Reply to THIS message with the announcement to publish to BOTH destinations. "
+            "Text formatting and supported attachments will be copied. Send one message, not an album.\n\n"
+            "Your reply publishes immediately. Expires in 15 minutes. /cancelbroadcast cancels.",
+            parse_mode=None,
+            reply_markup=ForceReply(selective=True, input_field_placeholder="Your announcement"),
+        )
+    except TelegramError:
+        await context.bot.send_message(
+            chat.id, "Open the bot privately and press Start, then send /broadcast in this group again. Nothing was posted."
+        )
+        return
+    with database() as connection:
+        connection.execute("INSERT OR REPLACE INTO pending_broadcasts VALUES (?,?,?,?,?)",
+                           (user.id, chat.id, channel.id, prompt.message_id, time.time()+900))
+
+
+async def private_broadcast_reply(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    chat, user, message = update.effective_chat, update.effective_user, update.effective_message
+    if not chat or chat.type != ChatType.PRIVATE or not user or not message or chat.id != user.id:
+        return
+    broadcast_database()
+    with database() as connection:
+        request = connection.execute(
+            "SELECT chat_id,channel_id,prompt_id,expires FROM pending_broadcasts WHERE user_id=?", (user.id,)
+        ).fetchone()
+    if not request:
+        return
+    group_id, channel_id, prompt_id, expires = request
+    command = (message.text or "").split(" ",1)[0].split("@",1)[0].lower()
+    if command == "/cancelbroadcast" or expires <= time.time():
+        with database() as connection:
+            connection.execute("DELETE FROM pending_broadcasts WHERE user_id=?", (user.id,))
+        await message.reply_text("Broadcast cancelled. Nothing was posted." if command == "/cancelbroadcast" else
+                                 "Broadcast request expired. Send /broadcast in the group again.")
+        raise ApplicationHandlerStop
+    replied = getattr(message, "reply_to_message", None)
+    if not replied or replied.message_id != prompt_id:
+        return
+    if not is_approved_group(group_id) or not await command_allowed_for_user(group_id, user.id, "broadcast", context):
+        with database() as connection:
+            connection.execute("DELETE FROM pending_broadcasts WHERE user_id=?", (user.id,))
+        await message.reply_text("You no longer have permission to broadcast in this group. Nothing was posted.")
+        raise ApplicationHandlerStop
+    try:
+        group, channel = await broadcast_destinations(context.bot, group_id)
+        if channel.id != channel_id:
+            raise ValueError("The linked channel changed. Start a new /broadcast request. Nothing was posted.")
+    except (ValueError, TelegramError) as error:
+        await message.reply_text(str(error) if isinstance(error, ValueError) else
+                                 "Posting access could not be verified. Nothing was posted. Check access and reply again.",
+                                 parse_mode=None)
+        raise ApplicationHandlerStop
+    supported = any(getattr(message, name, None) for name in (
+        "text", "photo", "video", "animation", "document", "audio", "voice", "video_note", "sticker", "poll"
+    ))
+    if not supported or getattr(message, "media_group_id", None):
+        await message.reply_text("Reply with one text message or a supported attachment, not an album. Nothing was posted.")
+        raise ApplicationHandlerStop
+    # Consume before delivery: duplicate updates never replay the announcement.
+    with database() as connection:
+        claimed = connection.execute(
+            "DELETE FROM pending_broadcasts WHERE user_id=? AND prompt_id=? AND expires>?",
+            (user.id, prompt_id, time.time()),
+        )
+        if claimed.rowcount != 1:
+            raise ApplicationHandlerStop
+    delivered = {}
+    results = []
+    for destination, label in ((group_id, "Group"), (channel_id, "Linked channel")):
+        try:
+            sent = await context.bot.copy_message(
+                chat_id=destination, from_chat_id=chat.id, message_id=message.message_id,
+            )
+            results.append(label + (": posted." if sent else ": NOT confirmed."))
+            if sent:
+                delivered[destination] = sent.message_id
+        except TelegramError:
+            logger.warning("Broadcast delivery failed for group %s to destination %s", group_id, destination)
+            results.append(label + ": FAILED. Check the bot's posting permissions.")
+    if group_id in delivered and channel_id in delivered:
+        remember_broadcast_delivery(group_id,channel_id,delivered[channel_id],delivered[group_id])
+    await message.reply_text("BROADCAST RESULT\n\n" + "\n".join(results) +
+                             "\n\nNo automatic retries. Do not resend to a successful destination.", parse_mode=None)
+    raise ApplicationHandlerStop
+
 def rules_edit_database():
     """Create durable private prompts without changing existing rules."""
     with database() as connection:
@@ -5759,6 +5926,7 @@ MEMBER_MENU_COMMANDS = [
 ]
 
 ADMIN_MENU_COMMANDS = MEMBER_MENU_COMMANDS + [
+    BotCommand('broadcast', 'Announce to this group and its linked channel'),
     BotCommand("blockaz", "Delete messages containing a blocked word or phrase"),
     BotCommand("info", "Look up a member by reply, username or ID"),
     BotCommand("warn", "Warn a replied member; optional reason"),
@@ -6673,12 +6841,14 @@ def main() -> None:
         .post_shutdown(stop_bot_services)
         .build()
     )
+    app.add_handler(MessageHandler(filters.ChatType.GROUPS & filters.IS_AUTOMATIC_FORWARD, deduplicate_broadcast_forward), group=-14)
     app.add_handler(MessageHandler(filters.ChatType.GROUPS, other_bot_guard), group=-13)
     app.add_handler(ChatMemberHandler(other_bot_guard, ChatMemberHandler.CHAT_MEMBER), group=-13)
     app.add_handler(CommandHandler("removebots", removebots_command))
     app.add_handler(MessageHandler(filters.ChatType.GROUPS & (filters.TEXT | filters.CAPTION), language_script_guard), group=-12)
     app.add_handler(CommandHandler('groupid', group_id_command), group=-11)
     app.add_handler(MessageHandler(filters.ALL, subscription_guard), group=-10)
+    app.add_handler(MessageHandler(filters.ChatType.PRIVATE, private_broadcast_reply), group=-9)
     app.add_handler(MessageHandler(filters.ChatType.PRIVATE, private_rules_reply), group=-8)
     app.add_handler(MessageHandler(filters.ChatType.GROUPS & ~filters.StatusUpdate.ALL,
                                    minute_spam_guard), group=-7)
@@ -6723,6 +6893,7 @@ def main() -> None:
     app.add_handler(CommandHandler("guide", guide_command))
     app.add_handler(CommandHandler("rules", rules_command))
     app.add_handler(CommandHandler("setrules", setrules_command))
+    app.add_handler(CommandHandler('broadcast', broadcast_command))
     app.add_handler(CommandHandler(["supporter", "supportgc"], supporter_command))
     app.add_handler(CommandHandler("activity", activity_command))
     app.add_handler(CommandHandler("claim", daily))
