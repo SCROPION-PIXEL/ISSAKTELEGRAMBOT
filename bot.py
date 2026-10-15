@@ -18,7 +18,7 @@ from ai import ask as ask_ai
 from ai import clear_group_memory
 from ai import is_configured as ai_is_configured
 from ai import remember_message, review_member_report, review_message, summarize
-from cards import balance_card, command_panel_avatar, chatters_comparison_card, details_card, leaderboard_card, leadership_card, podium_card, profile_card, streak_card, top_chatters_card
+from cards import chat_race_update_card, balance_card, command_panel_avatar, chatters_comparison_card, details_card, leaderboard_card, leadership_card, podium_card, profile_card, streak_card, top_chatters_card
 from panel_avatars import member_avatars
 import media_controls
 import group_restrictions
@@ -6337,13 +6337,13 @@ async def publish_scheduled_ranking(telegram_bot, chat_id, kind):
             entries, "points", "points", None, animated=False, avatars=avatars,
         )
     else:
-        today = chatter_period_leaderboard(chat_id, "today", limit=10, excluded_ids=excluded)
-        month = chatter_period_leaderboard(chat_id, "month", limit=10, excluded_ids=excluded)
+        today = chatter_period_leaderboard(chat_id, "today", limit=3, excluded_ids=excluded)
+        month = chatter_period_leaderboard(chat_id, "month", limit=3, excluded_ids=excluded)
         await mark_ranking_supporters(telegram_bot, today + month)
         avatars = await member_avatars(telegram_bot, today + month)
         panel = await asyncio.to_thread(
-            chatters_comparison_card, chat.title or "Group activity",
-            today, month, None, 0, None, 0, avatars=avatars, public_view=True,
+            chat_race_update_card, chat.title or "Group activity",
+            today, month, avatars=avatars,
         )
     sent = await telegram_bot.send_photo(
         chat_id, photo=panel,
