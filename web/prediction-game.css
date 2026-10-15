@@ -4,3 +4,39 @@
 .live-price-canvas{width:100%;height:190px;display:block;touch-action:none;cursor:crosshair}.live-chart-tools{display:flex;gap:6px;margin:8px 0}.live-chart-tools button{font-size:11px!important;padding:6px 12px!important;margin:0!important;min-height:30px}.live-chart-tip{min-height:18px;font-size:10px!important}.live-feed-status{margin:6px 0}.live-feed-status[data-state=live]{color:#66ddb0}.live-feed-status[data-state=offline]{color:#f0ba73}.live-quote{transition:color .12s ease;font-variant-numeric:tabular-nums}.live-quote.tick-up{color:#66ddb0}.live-quote.tick-down{color:#f48eae}
 .prediction-entry-legend{display:grid;gap:3px;margin:8px 0}.prediction-entry-legend [data-direction=up]{color:#36d993}.prediction-entry-legend [data-direction=down]{color:#ff657d}
 .prediction-game textarea{width:100%;min-height:100px;box-sizing:border-box;padding:12px;border:1px solid #33303b;border-radius:12px;background:#101013;color:#eee;font:inherit;resize:vertical}.prediction-tabs{flex-wrap:wrap}.prediction-tabs button{min-width:100px}
+
+/* Arcade styling: no flashing, no looping reward effects, no pressure prompts. */
+.arcade-game{--arcade-cyan:#68dcff;--arcade-mint:#71f2b4;--arcade-rose:#ff96b3;--arcade-gold:#ffd784}
+.arcade-game .arcade-launch,.arcade-game .prediction-confirm{background:linear-gradient(115deg,#68dcff,#b2a1ff);color:#101321;border:1px solid #b1edff;box-shadow:0 5px 22px #63ccff25;font-weight:750}
+.arcade-game .prediction-heading{padding:18px;border:1px solid #68dcff55;border-radius:18px;background:radial-gradient(ellipse at top right,#15668755,transparent 70%),linear-gradient(135deg,#17253b,#18182d);gap:8px}
+.arcade-game .prediction-heading h2{color:#f2f5ff;font-size:22px}.arcade-game .prediction-heading small{color:#b8f3ff;letter-spacing:1.4px;font-size:11px;font-weight:700}
+.arcade-game .prediction-heading strong{color:#ffdc91;font-variant-numeric:tabular-nums;font-size:21px}
+.arcade-game .prediction-tabs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.arcade-game .prediction-tabs button{min-width:0;min-height:44px;margin:0;background:#172137;border:1px solid #334660;color:#e2ebfa;border-radius:12px}
+.arcade-game .prediction-tabs button.active{background:linear-gradient(115deg,#78dbff,#c5b5ff);border-color:#b1e8ff;color:#0c1730;box-shadow:0 3px 16px #63ccff20}
+.arcade-game .crypto-chart-card{background:radial-gradient(ellipse at top right,#16526835,transparent 70%),linear-gradient(155deg,#142036,#17142a);border-color:#57c9f660;box-shadow:0 8px 26px #0004}
+.arcade-game .crypto-chart-card .live-quote{color:#edf7ff;font-size:29px;letter-spacing:-.5px}.arcade-game .live-quote.tick-up{color:var(--arcade-mint)}.arcade-game .live-quote.tick-down{color:var(--arcade-rose)}
+.arcade-game .live-price-canvas{border-radius:10px;background:linear-gradient(180deg,#0f213b88,#0d132438)}
+.arcade-game button{transition:transform 140ms ease,box-shadow 140ms ease,background-color 140ms ease}
+.arcade-game button:not(:disabled):active{transform:translateY(1px)}
+.arcade-game button:focus-visible,.arcade-game select:focus-visible,.arcade-game summary:focus-visible{outline:3px solid var(--arcade-cyan);outline-offset:3px}
+.arcade-game .prediction-direction{min-height:52px;font-weight:800;border-radius:14px;font-size:17px}
+.arcade-game .prediction-direction[data-direction=up]{background:linear-gradient(135deg,#71f2b4,#4cdbb0);border:1px solid #a9ffdc;color:#062e25;box-shadow:0 4px 14px #35d99a22}
+.arcade-game .prediction-direction[data-direction=down]{background:linear-gradient(135deg,#ffb0c8,#ff88a5);border:1px solid #ffd3df;color:#451427;box-shadow:0 4px 14px #ff698d20}
+.arcade-game .demo-stakes button{min-height:44px;background:#18233b;border:1px solid #415173;color:#eaf1ff;border-radius:10px}
+.arcade-game .demo-stakes button.active{background:#ffd784;color:#382805;outline:2px solid #ffedb4;box-shadow:0 2px 12px #ffd78430}
+.arcade-game .prediction-confirmation{border-color:#ffd78488;background:linear-gradient(145deg,#252037,#151e31)}
+.arcade-game .prediction-cancel{background:#1b263d;color:#eaf1ff;border:1px solid #52617e}
+.arcade-game .prediction-history-card[data-result=correct]{border-left:4px solid var(--arcade-mint)}
+.arcade-game .prediction-history-card[data-result=incorrect]{border-left:4px solid var(--arcade-rose)}
+.arcade-game .prediction-history-card[data-result=pending]{border-left:4px solid var(--arcade-cyan)}
+.arcade-game .prediction-history-card[data-result=tie],.arcade-game .prediction-history-card[data-result=refunded]{border-left:4px solid var(--arcade-gold)}
+.arcade-result{position:relative;isolation:isolate;overflow:hidden;display:grid;gap:4px;padding:16px 44px 16px 16px;border:1px solid #71f2b499;border-radius:14px;background:linear-gradient(120deg,#143e36,#192b42);color:#ecfff6;margin:12px 0;animation:arcade-result-in 260ms ease-out both}
+.arcade-result strong{font-size:15px}.arcade-result span{font-size:12px;line-height:1.6}
+.arcade-result>button{position:absolute;right:8px;top:8px;min-width:32px;min-height:32px;padding:4px;background:transparent;color:#eafff5;border:1px solid #84bea9;border-radius:8px}
+.arcade-sparks{position:absolute;inset:0;pointer-events:none;z-index:-1}
+.arcade-sparks i{position:absolute;width:5px;height:5px;border-radius:50%;background:#91f5d0;left:calc(10% + var(--spark)*11%);top:75%;animation:arcade-spark 900ms ease-out both;animation-delay:calc(var(--spark)*20ms)}
+@keyframes arcade-result-in{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:translateY(0)}}
+@keyframes arcade-spark{from{opacity:.6;transform:translateY(0) scale(.7)}to{opacity:0;transform:translateY(-55px) scale(1.2)}}
+@media(hover:hover){.arcade-game button:not(:disabled):hover{box-shadow:0 3px 15px #68dcff30}}
+@media(prefers-reduced-motion:reduce){.arcade-game *,.arcade-game *::before,.arcade-game *::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}.arcade-sparks{display:none}}
