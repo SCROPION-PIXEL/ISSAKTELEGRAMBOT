@@ -202,6 +202,24 @@ def referral_progress(database, chat_id, referral):
     """Read-only progress using the exact claim dates and payment message windows."""
     joined = datetime.fromtimestamp(referral["created_at"], timezone.utc).date().isoformat()
     dates = [r[0] for r in database.execute("SELECT claimed_on FROM daily_claims WHERE chat_id=? AND user_id=? AND claimed_on>=? ORDER BY claimed_on", (chat_id, referral["referee_id"], joined))]
+    # Only pending referrals lose progress. History and confirmed rewards are never erased.
+    reset = False
+    if not referral.get("qualified_at"):
+        today = datetime.fromisoformat(_today()).date()
+        dates = [day for day in dates if datetime.fromisoformat(day).date() <= today]
+        if dates and (today - datetime.fromisoformat(dates[-1]).date()).days > 1:
+            dates = []
+            reset = True
+        elif dates:
+            start_index = len(dates) - 1
+            while start_index > 0 and (
+                datetime.fromisoformat(dates[start_index]).date() -
+                datetime.fromisoformat(dates[start_index - 1]).date()
+            ).days == 1:
+                start_index -= 1
+            reset = start_index > 0
+            dates = dates[start_index:]
+    current_streak = len(dates)
     windows = []
     for index, day in enumerate(dates):
         run = [day]
@@ -217,7 +235,13 @@ def referral_progress(database, chat_id, referral):
               "No three consecutive claim days yet. Needs 30 accepted messages within the same three-day window." if days < 3 else
               "No completed three-consecutive-claim-day window has 30 accepted messages." if messages < 30 else
               "Activity requirements met; awaiting the next eligible claim/message confirmation.")
-    return dict(claim_days=days,window_messages=messages,window_start=start,window_end=end,activity_met=met,reason=reason)
+    if reset and not referral.get("qualified_at"):
+        reason = "A missed UTC claim day reset the pending referral streak to zero. " + (
+            "The next claim starts day 1." if not dates else
+            f"Current streak: {current_streak} day(s). " + reason
+        )
+    return dict(claim_days=days,window_messages=messages,window_start=start,window_end=end,
+                activity_met=met,reason=reason,streak_days=current_streak,streak_reset=reset)
 
 def qualify_referral_record(chat_id, referee_id, reward):
     """Atomically qualify and pay once after an eligible three-day activity run."""
@@ -226,19 +250,8 @@ def qualify_referral_record(chat_id, referee_id, reward):
         referral = database.execute("SELECT * FROM referrals WHERE chat_id=? AND referee_id=? AND qualified_at IS NULL", (chat_id, referee_id)).fetchone()
         if not referral:
             return False
-        joined_on = datetime.fromtimestamp(referral['created_at'], timezone.utc).date().isoformat()
-        dates = [row[0] for row in database.execute("SELECT claimed_on FROM daily_claims WHERE chat_id=? AND user_id=? AND claimed_on>=? ORDER BY claimed_on", (chat_id, referee_id, joined_on))]
-        qualified = False
-        for index in range(2, len(dates)):
-            start = datetime.fromisoformat(dates[index - 2]).date()
-            end = datetime.fromisoformat(dates[index]).date()
-            if (end - start).days != 2:
-                continue
-            count = database.execute("SELECT COALESCE(SUM(message_count),0) FROM member_message_days WHERE chat_id=? AND user_id=? AND activity_date BETWEEN ? AND ?", (chat_id, referee_id, dates[index - 2], dates[index])).fetchone()[0]
-            if count >= 30:
-                qualified = True
-                break
-        if not qualified:
+        # Share the exact active-streak check used by the progress display.
+        if not referral_progress(database, chat_id, dict(referral))["activity_met"]:
             return False
         database.execute("UPDATE referrals SET qualified_at=? WHERE chat_id=? AND referee_id=? AND qualified_at IS NULL", (_now(), chat_id, referee_id))
         _upsert_member(database, chat_id, referral['referrer_id'], referral['referrer_name'], None)
