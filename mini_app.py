@@ -419,6 +419,56 @@ async def staff_dashboard(payload: GroupPayload):
     return {"role": "developer" if developer else "owner" if owner else "admin", "commands": [{"name": c.command, "description": c.description, "in_app": c.command in {"warn", "unwarn", "mute", "unmute", "ban", "unban", "setbal", "grant"}} for c in allowed], "referrals": referrals}
 
 
+class ReferralApproval(GroupPayload):
+    referee_id: StrictInt = Field(gt=0)
+
+
+@app.post("/api/staff/referrals/approve")
+async def approve_referral(payload: ReferralApproval):
+    import bot as moderation
+    user = authenticated_user(payload.init_data)
+    await require_staff(payload.chat_id, user)
+    if not subscriptions.feature(payload.chat_id, "economy"):
+        raise HTTPException(403, "Referral rewards are not enabled in this group.")
+    with closing(sqlite3.connect(DATABASE_PATH)) as database:
+        database.row_factory = sqlite3.Row
+        if not database.execute("SELECT 1 FROM sqlite_master WHERE name='referrals'").fetchone():
+            raise HTTPException(404, "Referral record not found.")
+        row = database.execute("SELECT * FROM referrals WHERE chat_id=? AND referee_id=?",
+                               (payload.chat_id,payload.referee_id)).fetchone()
+        if not row:
+            raise HTTPException(404, "Referral record not found in this group.")
+        referral = dict(row)
+        if referral["qualified_at"]:
+            return {"approved": False, "already_confirmed": True, "message": "Already confirmed; no extra reward was paid."}
+        progress = referral_progress(database, payload.chat_id, referral)
+    if not progress["activity_met"]:
+        raise HTTPException(409, progress["reason"])
+    async with Bot(BOT_TOKEN) as telegram_bot:
+        try:
+            inviter = await telegram_bot.get_chat_member(payload.chat_id, referral["referrer_id"])
+            invited = await telegram_bot.get_chat_member(payload.chat_id, payload.referee_id)
+        except TelegramError as error:
+            raise HTTPException(503, "Member eligibility could not be verified. No reward was paid; try again later.") from error
+        outside = {ChatMemberStatus.LEFT, ChatMemberStatus.BANNED}
+        if inviter.status in outside or invited.status in outside:
+            raise HTTPException(409, "The inviter and invited member must still be in this group.")
+        if inviter.user.is_bot or invited.user.is_bot or referral["referrer_id"] == payload.referee_id:
+            raise HTTPException(409, "Bot accounts and self-referrals are not eligible.")
+        if inviter.status in ADMIN_STATUSES and not admin_permission(payload.chat_id,referral["referrer_id"],"benefit:referrals"):
+            raise HTTPException(403, "Referral benefits are not enabled for this inviter's staff account.")
+    # The same atomic qualifier powers automatic approvals and rechecks the current UTC streak.
+    approved = qualify_referral_record(payload.chat_id,payload.referee_id,moderation.REFERRAL_REWARD_POINTS,actor_id=user["id"])
+    if not approved:
+        with closing(sqlite3.connect(DATABASE_PATH)) as database:
+            row = database.execute("SELECT qualified_at FROM referrals WHERE chat_id=? AND referee_id=?",
+                                   (payload.chat_id,payload.referee_id)).fetchone()
+        if row and row[0]:
+            return {"approved": False, "already_confirmed": True, "message": "Already confirmed; no extra reward was paid."}
+        raise HTTPException(409, "Requirements changed or the UTC streak reset. Refresh the referral review.")
+    return {"approved": True, "already_confirmed": False,
+            "message": f"Referral approved. {moderation.REFERRAL_REWARD_POINTS} coins paid to the inviter once."}
+
 class AdministratorAction(GroupPayload):
     target_id: StrictInt
     action: str

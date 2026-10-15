@@ -243,7 +243,7 @@ def referral_progress(database, chat_id, referral):
     return dict(claim_days=days,window_messages=messages,window_start=start,window_end=end,
                 activity_met=met,reason=reason,streak_days=current_streak,streak_reset=reset)
 
-def qualify_referral_record(chat_id, referee_id, reward):
+def qualify_referral_record(chat_id, referee_id, reward, actor_id=None):
     """Atomically qualify and pay once after an eligible three-day activity run."""
     with connection() as database:
         database.execute("BEGIN IMMEDIATE")
@@ -256,7 +256,15 @@ def qualify_referral_record(chat_id, referee_id, reward):
         database.execute("UPDATE referrals SET qualified_at=? WHERE chat_id=? AND referee_id=? AND qualified_at IS NULL", (_now(), chat_id, referee_id))
         _upsert_member(database, chat_id, referral['referrer_id'], referral['referrer_name'], None)
         database.execute("UPDATE member_stats SET points=points+? WHERE chat_id=? AND user_id=?", (reward, chat_id, referral['referrer_id']))
-        database.execute("INSERT INTO point_ledger(chat_id,user_id,actor_user_id,amount,reason,created_at) VALUES(?,?,NULL,?,'referral_reward',?)", (chat_id, referral['referrer_id'], reward, _now()))
+        database.execute("INSERT INTO point_ledger(chat_id,user_id,actor_user_id,amount,reason,created_at) VALUES(?,?,?,?,'referral_reward',?)", (chat_id, referral['referrer_id'], actor_id, reward, _now()))
+        if actor_id is not None:
+            database.execute(
+                "CREATE TABLE IF NOT EXISTS referral_manual_approvals "
+                "(chat_id INTEGER,referee_id INTEGER,referrer_id INTEGER,actor_id INTEGER,reward INTEGER,approved_at INTEGER,"
+                "PRIMARY KEY(chat_id,referee_id))"
+            )
+            database.execute("INSERT INTO referral_manual_approvals VALUES(?,?,?,?,?,?)",
+                             (chat_id,referee_id,referral["referrer_id"],actor_id,reward,_now()))
         return True
 
 
