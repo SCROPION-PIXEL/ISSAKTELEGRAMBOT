@@ -1,4 +1,4 @@
-function referralProgressText(entry){const p=entry.progress;if(!p)return "";const dates=p.window_start? " · "+p.window_start+" to "+p.window_end+" UTC":"";return "Best qualifying window: "+p.claim_days+"/3 consecutive claim days · "+p.window_messages+"/30 accepted messages"+dates+"\n"+p.reason;}
+function referralProgressText(entry){const p=entry.progress;if(!p)return "";const dates=p.window_start? " · "+p.window_start+" to "+p.window_end+" UTC":"";return (entry.qualified_at?"Confirmed qualifying window: ":"Active referral window: ")+p.claim_days+"/3 consecutive claim days · "+p.window_messages+"/30 accepted messages"+dates+"\n"+p.reason;}
 const tg=window.Telegram?.WebApp, $=s=>document.querySelector(s), state={data:null,board:'points',checkout:null};
 const fmt=n=>new Intl.NumberFormat().format(n||0);
 function el(tag,text){const n=document.createElement(tag);n.textContent=text;return n;}
