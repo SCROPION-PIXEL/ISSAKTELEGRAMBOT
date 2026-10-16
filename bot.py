@@ -2009,6 +2009,8 @@ async def reply_with_card(update: Update, image, reply_markup=None) -> None:
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if await broadcast_start_link(update, context):
+        return
     if update.effective_chat.type == ChatType.PRIVATE and context.args and context.args[0] == 'plans':
         await plans_command(update, context)
         return
@@ -4558,39 +4560,88 @@ async def broadcast_destinations(telegram_bot, group_id):
     return group, channel
 
 
-async def broadcast_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+async def begin_broadcast_prompt(group, user_id, context) -> bool:
+    """Ask privately first; channel setup must never hide the announcement prompt."""
     from telegram import ForceReply
-    if not await require_admin(update, context):
-        return
-    chat, user = update.effective_chat, update.effective_user
-    await quietly_delete_message(update.effective_message)
-    try:
-        group, channel = await broadcast_destinations(context.bot, chat.id)
-    except (ValueError, TelegramError) as error:
-        notice = str(error) if isinstance(error, ValueError) else "I could not verify the linked channel or my posting access. Nothing was posted."
-        await update.effective_message.reply_text(notice, parse_mode=None)
-        return
     broadcast_database()
     try:
         prompt = await context.bot.send_message(
-            user.id,
-            f"BROADCAST ANNOUNCEMENT\n\nGroup: {group.title or group.id}\n"
-            f"Linked channel: {channel.title or channel.id}\n\n"
-            "Reply to THIS message with the announcement to publish to BOTH destinations. "
-            "Text formatting and supported attachments will be copied. Send one message, not an album.\n\n"
-            "Your reply publishes immediately. Expires in 15 minutes. /cancelbroadcast cancels.",
+            user_id,
+            f"BROADCAST ANNOUNCEMENT\n\nGroup: {group.title or group.id}\n\n"
+            "Reply to THIS message with the announcement for this group and its linked channel. "
+            "Formatting and supported attachments will be copied. Send one message, not an album.\n\n"
+            "Your reply publishes immediately once posting access is verified. "
+            "Expires in 15 minutes. /cancelbroadcast cancels.",
             parse_mode=None,
             reply_markup=ForceReply(selective=True, input_field_placeholder="Your announcement"),
         )
     except TelegramError:
-        await context.bot.send_message(
-            chat.id, "Open the bot privately and press Start, then send /broadcast in this group again. Nothing was posted."
-        )
-        return
+        logger.warning("Could not deliver private broadcast prompt for group %s",group.id)
+        return False
     with database() as connection:
         connection.execute("INSERT OR REPLACE INTO pending_broadcasts VALUES (?,?,?,?,?)",
-                           (user.id, chat.id, channel.id, prompt.message_id, time.time()+900))
+                           (user_id,group.id,0,prompt.message_id,time.time()+900))
+    try:
+        _, channel = await broadcast_destinations(context.bot, group.id)
+        with database() as connection:
+            connection.execute("UPDATE pending_broadcasts SET channel_id=? WHERE user_id=? AND prompt_id=?",
+                               (channel.id,user_id,prompt.message_id))
+    except (ValueError, TelegramError) as error:
+        notice = str(error) if isinstance(error,ValueError) else "I could not verify the linked channel or posting permissions."
+        try:
+            await context.bot.send_message(
+                user_id, "BROADCAST SETUP CHECK\n\n"+notice+
+                "\n\nYour private request is open. Fix the setup, then reply to the announcement prompt above. Nothing has been posted.",
+                parse_mode=None,
+            )
+        except TelegramError:
+            logger.warning("Could not deliver broadcast setup instructions for group %s",group.id)
+    return True
 
+
+def broadcast_chat_button(context, group_id, resume=False):
+    username = getattr(context.bot,"username",None)
+    if not username:
+        return None
+    url = f"https://t.me/{username}" + (f"?start=broadcast_{group_id}" if resume else "")
+    return InlineKeyboardMarkup([[InlineKeyboardButton("Open private chat",url=url)]])
+
+
+async def broadcast_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not await require_admin(update, context):
+        return
+    chat, user = update.effective_chat, update.effective_user
+    await quietly_delete_message(update.effective_message)
+    delivered = await begin_broadcast_prompt(chat,user.id,context)
+    await context.bot.send_message(
+        chat.id,
+        "I sent your announcement prompt privately. Open the bot chat and reply to it." if delivered else
+        "Telegram could not deliver your private prompt. Tap Open private chat and press Start to receive it. Nothing has been posted.",
+        reply_markup=broadcast_chat_button(context,chat.id,resume=not delivered),
+    )
+
+
+async def broadcast_start_link(update, context) -> bool:
+    args = getattr(context,"args",None) or []
+    if update.effective_chat.type != ChatType.PRIVATE or not args or not args[0].startswith("broadcast_"):
+        return False
+    match = re.fullmatch(r"broadcast_(-\d+)",args[0])
+    if not match:
+        await update.effective_message.reply_text("Invalid broadcast link. Send /broadcast in your group again.")
+        return True
+    group_id = int(match.group(1))
+    if not is_approved_group(group_id) or not await command_allowed_for_user(group_id,update.effective_user.id,"broadcast",context):
+        await update.effective_message.reply_text("Only authorized staff of that group can open this broadcast request.")
+        return True
+    try:
+        group = await context.bot.get_chat(group_id)
+        if group.type not in GROUP_TYPES:
+            raise ValueError
+        if not await begin_broadcast_prompt(group,update.effective_user.id,context):
+            await update.effective_message.reply_text("I could not open the private request. Please try /broadcast in the group again.")
+    except (TelegramError,ValueError):
+        await update.effective_message.reply_text("I could not verify that group. Please try /broadcast in the group again.")
+    return True
 
 async def private_broadcast_reply(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     chat, user, message = update.effective_chat, update.effective_user, update.effective_message
@@ -4605,6 +4656,11 @@ async def private_broadcast_reply(update: Update, context: ContextTypes.DEFAULT_
         return
     group_id, channel_id, prompt_id, expires = request
     command = (message.text or "").split(" ",1)[0].split("@",1)[0].lower()
+    replied = getattr(message, "reply_to_message", None)
+    if command.startswith("/") and command != "/cancelbroadcast" and (
+        not replied or replied.message_id != prompt_id
+    ):
+        return
     if command == "/cancelbroadcast" or expires <= time.time():
         with database() as connection:
             connection.execute("DELETE FROM pending_broadcasts WHERE user_id=?", (user.id,))
@@ -4621,8 +4677,9 @@ async def private_broadcast_reply(update: Update, context: ContextTypes.DEFAULT_
         raise ApplicationHandlerStop
     try:
         group, channel = await broadcast_destinations(context.bot, group_id)
-        if channel.id != channel_id:
+        if channel_id and channel.id != channel_id:
             raise ValueError("The linked channel changed. Start a new /broadcast request. Nothing was posted.")
+        channel_id = channel.id
     except (ValueError, TelegramError) as error:
         await message.reply_text(str(error) if isinstance(error, ValueError) else
                                  "Posting access could not be verified. Nothing was posted. Check access and reply again.",
