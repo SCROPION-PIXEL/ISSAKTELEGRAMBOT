@@ -1351,6 +1351,8 @@ def erase_member_records(chat_id: int, user_id: int) -> int:
                 "AND status IN ('preparing', 'pending', 'approved') LIMIT 1", (chat_id, user_id)
             ).fetchone():
                 raise PendingCashoutsError("Resolve this member's open cashouts in /cashouts before erasing records.")
+        from prediction_reserve import block_reset
+        block_reset(connection,chat_id,user_id)
         deleted = sum(connection.execute(statement, parameters).rowcount for statement, parameters in statements)
     # Reset in-memory anti-flood state too, so a just-erased member is immediately fresh.
     message_windows.pop((chat_id, user_id), None)
@@ -5406,12 +5408,13 @@ def clear_admin_reward_balance(chat_id, user_id):
     """Set only existing spendable coins to zero, leaving all other data intact."""
     with database() as connection:
         connection.execute('BEGIN IMMEDIATE')
-        row = connection.execute('SELECT points FROM member_stats WHERE chat_id=? AND user_id=?', (chat_id, user_id)).fetchone()
+        row = connection.execute('SELECT points,fraction_cents FROM member_stats WHERE chat_id=? AND user_id=?', (chat_id, user_id)).fetchone()
         connection.execute(
-            "UPDATE member_stats SET points = 0 WHERE chat_id = ? AND user_id = ?", (chat_id, user_id)
+            "UPDATE member_stats SET points = 0,fraction_cents=0 WHERE chat_id = ? AND user_id = ?", (chat_id, user_id)
         )
-        if row and row[0]:
-            connection.execute("INSERT INTO point_ledger(chat_id,user_id,actor_user_id,amount,reason,created_at) VALUES(?,?,NULL,?,'promotion_balance_clear',?)", (chat_id,user_id,-row[0],int(time.time())))
+        if row and (row[0] or row[1]):
+            cents=-(row[0]*100+row[1])
+            connection.execute("INSERT INTO point_ledger(chat_id,user_id,actor_user_id,amount,amount_cents,reason,created_at) VALUES(?,?,NULL,?,?,'promotion_balance_clear',?)", (chat_id,user_id,cents/100,cents,int(time.time())))
 
 
 def set_member_coin_balance(chat_id, user_id, amount, display_name, username, actor_id=None):
@@ -5425,12 +5428,14 @@ def set_member_coin_balance(chat_id, user_id, amount, display_name, username, ac
             """,
             (chat_id, user_id, (display_name or "Member")[:128], username[:64] if username else None, 0),
         )
-        previous = connection.execute('SELECT points FROM member_stats WHERE chat_id=? AND user_id=?', (chat_id,user_id)).fetchone()[0]
+        row = connection.execute('SELECT points,fraction_cents FROM member_stats WHERE chat_id=? AND user_id=?', (chat_id,user_id)).fetchone()
+        previous=row[0]*100+row[1]
         connection.execute(
-            "UPDATE member_stats SET points = ? WHERE chat_id = ? AND user_id = ?",
+            "UPDATE member_stats SET points = ?,fraction_cents=0 WHERE chat_id = ? AND user_id = ?",
             (amount, chat_id, user_id),
         )
-        connection.execute("INSERT INTO point_ledger(chat_id,user_id,actor_user_id,amount,reason,created_at) VALUES(?,?,?,?, 'set_balance',?)", (chat_id,user_id,actor_id,amount-previous,int(time.time())))
+        delta=amount*100-previous
+        connection.execute("INSERT INTO point_ledger(chat_id,user_id,actor_user_id,amount,amount_cents,reason,created_at) VALUES(?,?,?,?,?, 'set_balance',?)", (chat_id,user_id,actor_id,delta/100,delta,int(time.time())))
 
 
 async def clear_rewards_when_promoted(update, context):

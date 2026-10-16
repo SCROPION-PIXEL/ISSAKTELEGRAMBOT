@@ -86,6 +86,10 @@ def initialise_economy() -> None:
             """
         )
         columns = {row[1] for row in database.execute("PRAGMA table_info(member_stats)")}
+        if "fraction_cents" not in columns:
+            database.execute("ALTER TABLE member_stats ADD COLUMN fraction_cents INTEGER NOT NULL DEFAULT 0")
+        if "amount_cents" not in {row[1] for row in database.execute("PRAGMA table_info(point_ledger)")}:
+            database.execute("ALTER TABLE point_ledger ADD COLUMN amount_cents INTEGER")
         if "last_activity_message_at" not in columns:
             database.execute(
                 "ALTER TABLE member_stats ADD COLUMN last_activity_message_at INTEGER NOT NULL DEFAULT 0"
@@ -577,7 +581,7 @@ def member_summary(chat_id: int, user_id: int) -> dict[str, int]:
     with connection() as database:
         row = database.execute(
             """
-            SELECT points, message_count, total_wagered, games_played
+            SELECT points + fraction_cents / 100.0 AS points, message_count, total_wagered, games_played
             FROM member_stats WHERE chat_id = ? AND user_id = ?
             """,
             (chat_id, user_id),
@@ -751,7 +755,7 @@ def chatter_period_rank(chat_id: int, user_id: int, period: str, excluded_ids=()
 def leaderboard(chat_id: int, category: str, limit: int = 20, excluded_ids=()) -> list[dict]:
     columns = {
         "chatters": "message_count",
-        "points": "points",
+        "points": "(member_stats.points * 100 + fraction_cents)",
         "gamblers": "total_wagered",
     }
     if category not in columns:
@@ -761,7 +765,7 @@ def leaderboard(chat_id: int, category: str, limit: int = 20, excluded_ids=()) -
     with connection() as database:
         rows = database.execute(
             f"""
-            SELECT user_id, display_name, username, points, message_count, total_wagered, games_played
+            SELECT user_id, display_name, username, points + fraction_cents / 100.0 AS points, message_count, total_wagered, games_played
             FROM member_stats WHERE chat_id = ? AND {column} > 0{exclusion}
             ORDER BY {column} DESC, user_id ASC LIMIT ?
             """,
@@ -774,7 +778,7 @@ def member_rank(chat_id: int, user_id: int, category: str, excluded_ids=()) -> i
     """Return a one-based rank using the same ordering as the leaderboard."""
     columns = {
         "chatters": "message_count",
-        "points": "points",
+        "points": "(member_stats.points * 100 + fraction_cents)",
         "gamblers": "total_wagered",
     }
     if category not in columns:

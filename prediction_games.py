@@ -193,9 +193,12 @@ async def candles(asset, end=None, granularity=60):
                    for r in raw if len(r)>=5 and r[0] < end], key=lambda r:r['time'])
 
 
-def insert_prediction(path, chat_id, user, kind, target, question, choice, duration, closes, start=None, stake=0, profit_percent=100):
+def insert_prediction(path, chat_id, user, kind, target, question, choice, duration, closes, start=None, stake=0, profit_percent=100, wallet_mode="demo", request_id=None):
+    if wallet_mode == "coins":
+        from prediction_reserve import insert
+        return insert(path,chat_id,user,kind,target,question,choice,duration,closes,start,stake,profit_percent,request_id)
     if type(stake) is not int or stake not in (0,*STAKES):
-        raise HTTPException(400,'Choose a preset demo stake.')
+        raise HTTPException(400,'Choose a preset stake.')
     now = int(time.time())
     name = ' '.join(filter(None, [user.get('first_name'), user.get('last_name')])) or 'Member'
     with database(path) as db:
@@ -230,7 +233,10 @@ def insert_prediction(path, chat_id, user, kind, target, question, choice, durat
             'closes_at':closes, 'start_price':start,'profit_percent':profit_percent}
 
 
-def settle(path, prediction_id, winner, end=None):
+def settle(path, prediction_id, winner, end=None, wallet_mode="demo"):
+    if wallet_mode == "coins":
+        from prediction_reserve import settle as settle_coins
+        return settle_coins(path,prediction_id,winner,end)
     with database(path) as db:
         db.execute('BEGIN IMMEDIATE')
         row = db.execute('SELECT choice,result,stake,chat_id,user_id,profit_percent FROM demo_predictions WHERE id=?', (prediction_id,)).fetchone()
@@ -246,9 +252,10 @@ def settle(path, prediction_id, winner, end=None):
                    (result,payout,end,int(time.time()),prediction_id))
 
 
-async def refresh_results(path, chat_id, user_id):
+async def refresh_results(path, chat_id, user_id, wallet_mode="demo"):
+    table="coin_predictions" if wallet_mode=="coins" else "demo_predictions"
     with database(path) as db:
-        rows = [dict(r) for r in db.execute('SELECT * FROM demo_predictions WHERE chat_id=? AND user_id=? AND result="pending" AND closes_at<? LIMIT 40',
+        rows = [dict(r) for r in db.execute(f'SELECT * FROM {table} WHERE chat_id=? AND user_id=? AND result="pending" AND closes_at<? LIMIT 40',
                                            (chat_id,user_id,int(time.time())-30))]
     async def resolve(row):
         try:
@@ -259,7 +266,7 @@ async def refresh_results(path, chat_id, user_id):
                     return  # Never substitute a later spot price.
                 end = positive_price(exact['price'])
                 winner = 'tie' if Decimal(end)==Decimal(row['start_price']) else 'up' if Decimal(end)>Decimal(row['start_price']) else 'down'
-                settle(path,row['id'],winner,end)
+                settle(path,row['id'],winner,end,wallet_mode=wallet_mode)
             elif row['kind']=='event':
                 raw = await fetch(GAMMA+'/markets/'+row['target'], ttl=60)
                 # Closed is not enough: disputed/unresolved events must remain pending.
@@ -267,7 +274,7 @@ async def refresh_results(path, chat_id, user_id):
                     labels, prices = array(raw.get('outcomes')), array(raw.get('outcomePrices'))
                     wins=[i for i,p in enumerate(prices) if Decimal(str(p))==1]
                     if len(wins)==1 and len(labels)==len(prices) and all(Decimal(str(p)) in (0,1) for p in prices):
-                        settle(path,row['id'],labels[wins[0]])
+                        settle(path,row['id'],labels[wins[0]],wallet_mode=wallet_mode)
         except (HTTPException, ValueError, ArithmeticError):
             return
     try:
@@ -279,6 +286,19 @@ async def refresh_results(path, chat_id, user_id):
 class GamePayload(BaseModel):
     init_data: str
     chat_id: StrictInt
+
+
+async def run_coin_settlements(path,interval=15):
+    """Settle due coin predictions even when members do not reopen the app."""
+    import logging
+    while True:
+        try:
+            with database(path) as db:
+                pairs=db.execute("SELECT DISTINCT chat_id,user_id FROM coin_predictions WHERE result='pending' AND closes_at<? LIMIT 50",(int(time.time())-30,)).fetchall()
+            await asyncio.gather(*(refresh_results(path,row["chat_id"],row["user_id"],"coins") for row in pairs))
+        except Exception:
+            logging.getLogger(__name__).exception("Coin prediction settlement will retry; escrow stays locked.")
+        await asyncio.sleep(interval)
 
 
 class BrowsePayload(GamePayload):
@@ -296,12 +316,14 @@ class CryptoPayload(GamePayload):
 
 
 class CryptoPick(CryptoPayload):
+    request_id: str | None = Field(default=None,max_length=80)
     choice: Literal['up','down']
     stake: StrictInt
     profit_percent: StrictInt
 
 
 class EventPick(GamePayload):
+    request_id: str | None = Field(default=None,max_length=80)
     stake: StrictInt
     profit_percent: StrictInt
     event_id: str = Field(pattern=r'^\d{1,20}$')
@@ -309,13 +331,54 @@ class EventPick(GamePayload):
     choice: str = Field(max_length=100)
 
 
-def install(app,path,authenticate,member_guard,staff_guard):
+def install(app,path,authenticate,member_guard,staff_guard,wallet_mode="demo",reserve_guard=None):
     initialize(path)
+    if wallet_mode=="coins":
+        from prediction_reserve import initialize as initialize_coins
+        initialize_coins(path)
 
     async def authorize(payload, staff=False):
         user=authenticate(payload.init_data)
         await (staff_guard if staff else member_guard)(payload.chat_id,user)
         return user
+
+    if wallet_mode=="coins":
+        class ReserveAction(GamePayload):
+            action: Literal["deposit","withdraw","enable","pause","refund"]
+            amount: str = "0"
+            request_id: str = Field(min_length=16,max_length=80)
+            prediction_id: StrictInt | None = None
+
+        async def owner(payload):
+            user=authenticate(payload.init_data)
+            if reserve_guard is None:
+                raise HTTPException(403,"Owner/developer reserve access is not configured.")
+            await reserve_guard(payload.chat_id,user)
+            return user
+
+        @app.post("/api/games/staff/reserve/view")
+        async def reserve_view(payload:GamePayload):
+            user=await owner(payload)
+            from prediction_reserve import database as bank_database,reserve_state,wallet_cents
+            with bank_database(path) as db:
+                state=reserve_state(db,payload.chat_id)
+                pending=[dict(r) for r in db.execute("SELECT id,user_id,name,question,stake,profit_percent,closes_at FROM coin_predictions WHERE chat_id=? AND result='pending' ORDER BY closes_at LIMIT 50",(payload.chat_id,))]
+                return {**state,"actor_balance_cents":wallet_cents(db,payload.chat_id,user["id"]),"pending":pending}
+
+        @app.post("/api/games/staff/reserve/action")
+        async def reserve_action(payload:ReserveAction):
+            user=await owner(payload)
+            from prediction_reserve import manage,settle as refund,database as bank_database
+            if payload.action=="refund":
+                with bank_database(path) as db:
+                    row=db.execute("SELECT id,closes_at FROM coin_predictions WHERE id=? AND chat_id=?",(payload.prediction_id,payload.chat_id)).fetchone()
+                if not row:raise HTTPException(404,"Prediction not found in this group.")
+                if row["closes_at"]+3600>time.time():
+                    raise HTTPException(409,"Manual refunds are only available after a prediction is over one hour overdue.")
+                refund(path,payload.prediction_id,"refund",actor_id=user["id"])
+            else:
+                manage(path,payload.chat_id,user["id"],payload.action,payload.amount,payload.request_id)
+            return {"message":"Reserve action saved. Refunds always return coins to the original member."}
 
     @app.post('/api/games/overview')
     async def overview(payload:GamePayload):
@@ -323,7 +386,7 @@ def install(app,path,authenticate,member_guard,staff_guard):
         from custom_prediction_events import process_deadlines, initialize as initialize_custom
         initialize_custom(path)
         process_deadlines(path)
-        await refresh_results(path,payload.chat_id,user['id'])
+        await refresh_results(path,payload.chat_id,user['id'],wallet_mode)
         selected=selection(path,payload.chat_id)
         async def live(e):
             try:
@@ -331,6 +394,10 @@ def install(app,path,authenticate,member_guard,staff_guard):
             except HTTPException:
                 return {**e,'unavailable':True}
         selected['events']=await asyncio.gather(*(live(e) for e in selected['events']))
+        if wallet_mode=="coins":
+            from prediction_reserve import history
+            return {**selected,**history(path,payload.chat_id,user["id"]),"stakes":STAKES,"server_time":int(time.time()),
+                    "rules":"Coin predictions use your member balance. Correct returns stake plus the confirmed percentage profit; incorrect loses the stake; ties and unanswered community events refund the stake. Amounts are exact to 0.01 coin. Profit rates are payout terms, not winning probabilities. Existing demo points are not converted."}
         with database(path) as db:
             db.execute('INSERT OR IGNORE INTO demo_wallets(chat_id,user_id,balance) VALUES(?,?,100000)',(payload.chat_id,user['id']))
             balance=db.execute('SELECT balance FROM demo_wallets WHERE chat_id=? AND user_id=?',(payload.chat_id,user['id'])).fetchone()[0]
@@ -349,21 +416,21 @@ def install(app,path,authenticate,member_guard,staff_guard):
     async def crypto_pick(payload:CryptoPick):
         user=await authorize(payload)
         if payload.stake not in STAKES:
-            raise HTTPException(400,'Choose 5, 10, 20, 30, 40, 50 or 100 demo points.')
+            raise HTTPException(400,'Choose a permitted preset stake: 5, 10, 20, 30, 40, 50 or 100.')
         if payload.profit_percent!=89:
-            raise HTTPException(409,'Crypto demo profit rate is 89%. Refresh the game before confirming.')
+            raise HTTPException(409,'Crypto profit rate is 89%. Refresh the game before confirming.')
         start=await quote(payload.asset)
         now=int(time.time())
         closes=(now//60+1)*60+payload.duration
         return insert_prediction(path,payload.chat_id,user,'crypto',payload.asset,
                                  f'{payload.asset}: {payload.choice.upper()} over {payload.duration//60} minutes',
-                                 payload.choice,payload.duration,closes,start,stake=payload.stake,profit_percent=89)
+                                 payload.choice,payload.duration,closes,start,stake=payload.stake,profit_percent=89,wallet_mode=wallet_mode,request_id=payload.request_id)
 
     @app.post('/api/games/event/predict')
     async def event_pick(payload:EventPick):
         user=await authorize(payload)
         if payload.stake not in STAKES:
-            raise HTTPException(400,'Choose a preset demo stake.')
+            raise HTTPException(400,'Choose a preset stake.')
         selected=selection(path,payload.chat_id)
         if payload.event_id not in [e['id'] for e in selected['events']]:
             raise HTTPException(409,'This event is no longer in the group’s daily selection.')
@@ -375,7 +442,7 @@ def install(app,path,authenticate,member_guard,staff_guard):
         rate=m['profit_percent'][index] if index<len(m['profit_percent']) else 89
         if payload.profit_percent!=rate:
             raise HTTPException(409,'The profit rate changed. Refresh daily events and review the new percentage.')
-        return insert_prediction(path,payload.chat_id,user,'event',m['id'],m['question'],payload.choice,0,m['closes_at'],stake=payload.stake,profit_percent=rate)
+        return insert_prediction(path,payload.chat_id,user,'event',m['id'],m['question'],payload.choice,0,m['closes_at'],stake=payload.stake,profit_percent=rate,wallet_mode=wallet_mode,request_id=payload.request_id)
 
     @app.post('/api/games/staff/catalogue')
     async def browse(payload:BrowsePayload):

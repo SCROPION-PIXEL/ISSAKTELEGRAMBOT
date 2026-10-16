@@ -41,6 +41,8 @@ def reset_group_records(database_path, chat_id, owner_id):
     with closing(sqlite3.connect(database_path, timeout=30)) as connection:
         with connection:
             connection.execute("BEGIN IMMEDIATE")
+            from prediction_reserve import block_reset
+            block_reset(connection,chat_id)
             has_cashouts = connection.execute(
                 "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'cashout_requests'"
             ).fetchone()

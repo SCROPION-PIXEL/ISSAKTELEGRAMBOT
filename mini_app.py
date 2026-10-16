@@ -72,18 +72,23 @@ initialize_cashouts(DATABASE_PATH)
 @asynccontextmanager
 async def game_lifespan(app):
     from custom_prediction_events import run_deadlines
+    from prediction_games import run_coin_settlements
     class GameMessenger:
         async def send_message(self,*args,**kwargs):
             async with Bot(BOT_TOKEN) as game_bot:
                 return await game_bot.send_message(*args,**kwargs)
     # Telegram connectivity must never prevent local deadline refunds or app startup.
     task=asyncio.create_task(run_deadlines(DATABASE_PATH,GameMessenger()))
+    coin_task=asyncio.create_task(run_coin_settlements(DATABASE_PATH))
     try:
         yield
     finally:
         task.cancel()
+        coin_task.cancel()
         with suppress(asyncio.CancelledError):
             await task
+        with suppress(asyncio.CancelledError):
+            await coin_task
 
 
 app = FastAPI(title="Group Pulse Mini App", docs_url=None, redoc_url=None,lifespan=game_lifespan)
@@ -1166,7 +1171,7 @@ async def daily(payload: GroupPayload) -> dict:
                         qualify_referral_record(payload.chat_id, user["id"], 100)
             except HTTPException:
                 pass
-    return {"claimed": claimed, "points": points, "reward": daily_reward_amount(payload.chat_id, user["id"])}
+    return {"claimed": claimed, "points": member_summary(payload.chat_id, user["id"])["points"], "reward": daily_reward_amount(payload.chat_id, user["id"])}
 
 
 @app.post("/api/transfer")
@@ -1198,6 +1203,11 @@ async def transfer(payload: TransferPayload) -> dict:
 
 # Separate tables and endpoints: demo games cannot modify spendable group coins.
 from prediction_games import install as install_prediction_games
-install_prediction_games(app, DATABASE_PATH, authenticated_user, require_group_member, require_staff)
+async def require_game_reserve_owner(chat_id,user):
+    actor=await require_staff(chat_id,user)
+    if actor.status!=ChatMemberStatus.OWNER and not is_developer(user["id"]):
+        raise HTTPException(403,"Only the group owner or developer can manage the coin reserve.")
+
+install_prediction_games(app, DATABASE_PATH, authenticated_user, require_group_member, require_staff,wallet_mode="coins",reserve_guard=require_game_reserve_owner)
 from custom_prediction_events import install as install_custom_prediction_events
-install_custom_prediction_events(app,DATABASE_PATH,authenticated_user,require_group_member,require_staff)
+install_custom_prediction_events(app,DATABASE_PATH,authenticated_user,require_group_member,require_staff,wallet_mode="coins")

@@ -378,7 +378,7 @@ def _readable_balance_board(subtitle, entries, current_user_id, animated, avatar
             draw.rounded_rectangle((70, y, WIDTH - 70, y + 50), radius=10, fill=CARD_ALT if selected else CARD, outline=ACCENT if selected else FRAME, width=1)
             ink = TEXT
         draw.text((92, y + 8), str(rank), fill=ink, font=_font(29, bold=True))
-        value = f"{entry['points']:,}"
+        value = f"{entry['points']:,.2f}".rstrip("0").rstrip(".")
         value_font = _font(34, bold=True)
         # Long balances must not collide with a member's name or supporter star.
         while _text_width(draw, value, value_font) > 245 and value_font.size > 24:
@@ -1080,7 +1080,7 @@ def profile_card(
 
     balance_label = "BALANCE"
     balance_font = _font(38, bold=True)
-    balance = f"{stats['points']:,}"
+    balance = f"{stats['points']:,.2f}".rstrip("0").rstrip(".")
     balance_width = _text_width(draw, balance, balance_font)
     draw.text((WIDTH - 106 - _text_width(draw, balance_label, _font(20, bold=True)), 278), balance_label, fill=SECONDARY, font=_font(20, bold=True))
     draw.text((WIDTH - 184 - balance_width, 326), balance, fill=TEXT, font=balance_font)
@@ -1149,7 +1149,7 @@ def balance_card(display_name, username, group_name, points, avatar_bytes=None, 
         draw.polygon(star, fill=TEXT)
     draw.line((94, 444, WIDTH - 94, 444), fill=LINE, width=1)
     draw.text((116, 472), "AVAILABLE BALANCE", fill=SECONDARY, font=_font(28, bold=True))
-    value = f"{points:,}"
+    value = f"{points:,.2f}".rstrip("0").rstrip(".")
     font = _font(48, bold=True)
     while _text_width(draw, value, font) > 700 and font.size > 20:
         font = _font(font.size - 2, bold=True)

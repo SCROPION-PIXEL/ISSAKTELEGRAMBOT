@@ -34,6 +34,11 @@ def process_deadlines(path,now=None):
                 db.execute('UPDATE demo_wallets SET balance=balance+? WHERE chat_id=? AND user_id=?',(cents,row['chat_id'],row['user_id']))
                 db.execute('UPDATE demo_predictions SET result=?,awarded=?,settled_at=? WHERE id=? AND result="pending"',
                            (result,cents/100,now,row['id']))
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='coin_predictions'").fetchone():
+                from prediction_reserve import settle_in_transaction
+                for row in db.execute("SELECT id FROM coin_predictions WHERE kind='custom' AND target=? AND chat_id=? AND result='pending'",
+                                      (str(event["id"]),event["chat_id"])).fetchall():
+                    settle_in_transaction(db,row["id"],winner if winner is not None else "refund")
             db.execute('UPDATE custom_prediction_events SET status=? WHERE id=?',('refunded' if winner is None else 'settled',event['id']))
 
 
@@ -62,11 +67,12 @@ class ResolveEvent(GamePayload):
 
 
 class PickEvent(ResolveEvent):
+    request_id: str | None = Field(default=None,max_length=80)
     stake:StrictInt
     profit_percent:StrictInt
 
 
-def install(app,path,authenticate,member_guard,staff_guard):
+def install(app,path,authenticate,member_guard,staff_guard,wallet_mode="demo"):
     initialize(path)
     async def authorize(payload,staff=False):
         user=authenticate(payload.init_data)
@@ -126,7 +132,7 @@ def install(app,path,authenticate,member_guard,staff_guard):
             raise HTTPException(404,'Event not found in this group.')
         return insert_prediction(path,payload.chat_id,user,'custom',str(event['id']),event['title'],
                 event['answer_a' if payload.answer==0 else 'answer_b'],0,event['closes_at'],
-                stake=payload.stake,profit_percent=payload.profit_percent)
+                stake=payload.stake,profit_percent=payload.profit_percent,wallet_mode=wallet_mode,request_id=payload.request_id)
 
 
 async def run_reminders(path,bot,interval=15):
