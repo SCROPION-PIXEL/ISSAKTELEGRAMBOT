@@ -3,7 +3,7 @@ export function setup({el,tabs,section,overview,buttons}) {
  const toolbar=el('div','');toolbar.className='staff-tool-picker';const label=el('label','Open a tool'),picker=document.createElement('select'),home=el('button','← Tools');home.type='button';picker.setAttribute('aria-label','Choose a staff tool');label.append(picker);toolbar.append(home,label);tabs.after(toolbar);
  const map=new Map(buttons.map(([button,key])=>[key,button]));
  const titles={overview:'Tools home',commands:'My Commands',access:'Admin access & benefits'};
- const categories=[['Members',['member-info','member-activity','actions','referral-audit','account-review','administrators']],['Coins',['grant','setbal']],['Group controls',['media','visibility','access','restrictions']],['Games',['daily-games','custom-events']],['Commands',['commands']]];
+ const categories=[['Members',['member-info','member-activity','actions','referral-audit','account-review','administrators']],['Coins',['grant','setbal']],['Group controls',['media','visibility','access','restrictions']],['Games',['daily-games','custom-events','game-reserve']],['Commands',['commands']]];
  const option=el('option','Tools home');option.value='overview';picker.append(option);
  for(const [title,keys]of categories){const group=el('optgroup','');group.label=title;for(const key of keys){const button=map.get(key);if(!button)continue;const option=el('option',titles[key]||button.textContent);option.value=key;group.append(option);}if(group.children.length)picker.append(group);}
  picker.onchange=()=>map.get(picker.value)?.click();home.onclick=()=>map.get('overview')?.click();
