@@ -4499,11 +4499,14 @@ async def filter_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 def broadcast_database():
     with database() as connection:
         connection.execute(
-            "CREATE TABLE IF NOT EXISTS pending_broadcasts "
-            "(user_id INTEGER PRIMARY KEY, chat_id INTEGER NOT NULL, channel_id INTEGER NOT NULL, "
-            "prompt_id INTEGER NOT NULL, expires REAL NOT NULL)"
+            "CREATE TABLE IF NOT EXISTS shared_broadcast_requests "
+            "(id TEXT PRIMARY KEY,group_id INTEGER,channel_id INTEGER,expires REAL,"
+            "status TEXT NOT NULL,submitted_by INTEGER)"
         )
-
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS shared_broadcast_prompts "
+            "(user_id INTEGER,prompt_id INTEGER,request_id TEXT,PRIMARY KEY(user_id,prompt_id))"
+        )
 
 def remember_broadcast_delivery(group_id, channel_id, channel_message_id, group_message_id):
     with database() as connection:
@@ -4560,65 +4563,61 @@ async def broadcast_destinations(telegram_bot, group_id):
     return group, channel
 
 
-async def begin_broadcast_prompt(group, user_id, context) -> bool:
-    """Ask privately first; channel setup must never hide the announcement prompt."""
+async def send_shared_broadcast_prompt(request_id, group, user_id, context):
     from telegram import ForceReply
-    broadcast_database()
     try:
         prompt = await context.bot.send_message(
             user_id,
             f"BROADCAST ANNOUNCEMENT\n\nGroup: {group.title or group.id}\n\n"
-            "Reply to THIS message with the announcement for this group and its linked channel. "
-            "Formatting and supported attachments will be copied. Send one message, not an album.\n\n"
-            "Your reply publishes immediately once posting access is verified. "
-            "Expires in 15 minutes. /cancelbroadcast cancels.",
+            "Reply to THIS request with one announcement for the group and its linked channel. "
+            "Both the owner and developer are invited; the FIRST valid reply is used. "
+            "The other request then closes. Text formatting and supported attachments are kept.\n\n"
+            "Expires in 15 minutes. Reply /cancelbroadcast to cancel this request.",
             parse_mode=None,
-            reply_markup=ForceReply(selective=True, input_field_placeholder="Your announcement"),
+            reply_markup=ForceReply(selective=True,input_field_placeholder="Announcement for group and linked channel"),
         )
     except TelegramError:
-        logger.warning("Could not deliver private broadcast prompt for group %s",group.id)
+        logger.warning("Private broadcast request could not reach recipient %s for group %s",user_id,group.id)
         return False
     with database() as connection:
-        connection.execute("INSERT OR REPLACE INTO pending_broadcasts VALUES (?,?,?,?,?)",
-                           (user_id,group.id,0,prompt.message_id,time.time()+900))
-    try:
-        _, channel = await broadcast_destinations(context.bot, group.id)
-        with database() as connection:
-            connection.execute("UPDATE pending_broadcasts SET channel_id=? WHERE user_id=? AND prompt_id=?",
-                               (channel.id,user_id,prompt.message_id))
-    except (ValueError, TelegramError) as error:
-        notice = str(error) if isinstance(error,ValueError) else "I could not verify the linked channel or posting permissions."
-        try:
-            await context.bot.send_message(
-                user_id, "BROADCAST SETUP CHECK\n\n"+notice+
-                "\n\nYour private request is open. Fix the setup, then reply to the announcement prompt above. Nothing has been posted.",
-                parse_mode=None,
-            )
-        except TelegramError:
-            logger.warning("Could not deliver broadcast setup instructions for group %s",group.id)
+        connection.execute("INSERT OR REPLACE INTO shared_broadcast_prompts VALUES(?,?,?)",
+                           (user_id,prompt.message_id,request_id))
     return True
 
 
-def broadcast_chat_button(context, group_id, resume=False):
-    username = getattr(context.bot,"username",None)
-    if not username:
-        return None
-    url = f"https://t.me/{username}" + (f"?start=broadcast_{group_id}" if resume else "")
-    return InlineKeyboardMarkup([[InlineKeyboardButton("Open private chat",url=url)]])
-
-
 async def broadcast_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not await require_admin(update, context):
+    chat, user, message = update.effective_chat, update.effective_user, update.effective_message
+    if not chat or chat.type not in GROUP_TYPES or not message:
         return
-    chat, user = update.effective_chat, update.effective_user
-    await quietly_delete_message(update.effective_message)
-    delivered = await begin_broadcast_prompt(chat,user.id,context)
-    await context.bot.send_message(
-        chat.id,
-        "I sent your announcement prompt privately. Open the bot chat and reply to it." if delivered else
-        "Telegram could not deliver your private prompt. Tap Open private chat and press Start to receive it. Nothing has been posted.",
-        reply_markup=broadcast_chat_button(context,chat.id,resume=not delivered),
-    )
+    await quietly_delete_message(message)
+    if not user or not is_approved_group(chat.id) or not await command_allowed_for_user(chat.id,user.id,"broadcast",context):
+        return
+    broadcast_database()
+    request_id = secrets.token_urlsafe(18)
+    with database() as connection:
+        connection.execute("INSERT INTO shared_broadcast_requests VALUES(?,?,?,?,?,NULL)",
+                           (request_id,chat.id,0,time.time()+900,"open"))
+    recipients = {developer_id()}
+    try:
+        admins = await context.bot.get_chat_administrators(chat.id)
+        recipients.update(entry.user.id for entry in admins if entry.status == ChatMemberStatus.OWNER and not entry.user.is_bot)
+    except TelegramError:
+        logger.warning("Could not find the group owner for broadcast in %s",chat.id)
+        if await is_owner_for_chat(chat.id,user.id,context) and not is_developer(user.id):
+            recipients.add(user.id)
+    # Absolutely no group acknowledgements, fallback buttons or error notices.
+    for recipient in sorted(recipients):
+        await send_shared_broadcast_prompt(request_id,chat,recipient,context)
+    try:
+        _, channel = await broadcast_destinations(context.bot,chat.id)
+        with database() as connection:
+            connection.execute("UPDATE shared_broadcast_requests SET channel_id=? WHERE id=? AND status='open'",
+                               (channel.id,request_id))
+    except (ValueError,TelegramError) as error:
+        notice = str(error) if isinstance(error,ValueError) else "Linked-channel access could not be verified."
+        for recipient in recipients:
+            await send_private_admin_message(recipient,"Broadcast setup: "+notice+
+                                             "\nFix setup, then reply to the private request. Nothing has been posted.",context)
 
 
 async def broadcast_start_link(update, context) -> bool:
@@ -4627,95 +4626,106 @@ async def broadcast_start_link(update, context) -> bool:
         return False
     match = re.fullmatch(r"broadcast_(-\d+)",args[0])
     if not match:
-        await update.effective_message.reply_text("Invalid broadcast link. Send /broadcast in your group again.")
+        await update.effective_message.reply_text("Invalid broadcast link.")
         return True
     group_id = int(match.group(1))
-    if not is_approved_group(group_id) or not await command_allowed_for_user(group_id,update.effective_user.id,"broadcast",context):
-        await update.effective_message.reply_text("Only authorized staff of that group can open this broadcast request.")
+    if not is_approved_group(group_id) or not await is_owner_for_chat(group_id,update.effective_user.id,context):
+        await update.effective_message.reply_text("Only the current group owner or developer can supply this announcement.")
+        return True
+    broadcast_database()
+    with database() as connection:
+        request = connection.execute(
+            "SELECT id FROM shared_broadcast_requests WHERE group_id=? AND status='open' AND expires>? ORDER BY expires DESC LIMIT 1",
+            (group_id,time.time()),
+        ).fetchone()
+    if not request:
+        await update.effective_message.reply_text("No active broadcast request. Ask staff to send /broadcast in the group.")
         return True
     try:
         group = await context.bot.get_chat(group_id)
-        if group.type not in GROUP_TYPES:
-            raise ValueError
-        if not await begin_broadcast_prompt(group,update.effective_user.id,context):
-            await update.effective_message.reply_text("I could not open the private request. Please try /broadcast in the group again.")
-    except (TelegramError,ValueError):
-        await update.effective_message.reply_text("I could not verify that group. Please try /broadcast in the group again.")
+        await send_shared_broadcast_prompt(request[0],group,update.effective_user.id,context)
+    except TelegramError:
+        await update.effective_message.reply_text("The group could not be verified. Please try again later.")
     return True
+
 
 async def private_broadcast_reply(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     chat, user, message = update.effective_chat, update.effective_user, update.effective_message
     if not chat or chat.type != ChatType.PRIVATE or not user or not message or chat.id != user.id:
         return
+    command = (message.text or "").split(" ",1)[0].split("@",1)[0].lower()
+    replied = getattr(message,"reply_to_message",None)
     broadcast_database()
     with database() as connection:
-        request = connection.execute(
-            "SELECT chat_id,channel_id,prompt_id,expires FROM pending_broadcasts WHERE user_id=?", (user.id,)
-        ).fetchone()
+        connection.row_factory = sqlite3.Row
+        base = ("SELECT r.* FROM shared_broadcast_requests r JOIN shared_broadcast_prompts p ON p.request_id=r.id WHERE p.user_id=?")
+        if replied:
+            row = connection.execute(base+" AND p.prompt_id=?",(user.id,replied.message_id)).fetchone()
+        elif command == "/cancelbroadcast":
+            row = connection.execute(base+" AND r.status='open' ORDER BY r.expires DESC LIMIT 1",(user.id,)).fetchone()
+        else:
+            return
+        request = dict(row) if row else None
     if not request:
         return
-    group_id, channel_id, prompt_id, expires = request
-    command = (message.text or "").split(" ",1)[0].split("@",1)[0].lower()
-    replied = getattr(message, "reply_to_message", None)
-    if command.startswith("/") and command != "/cancelbroadcast" and (
-        not replied or replied.message_id != prompt_id
-    ):
-        return
-    if command == "/cancelbroadcast" or expires <= time.time():
-        with database() as connection:
-            connection.execute("DELETE FROM pending_broadcasts WHERE user_id=?", (user.id,))
-        await message.reply_text("Broadcast cancelled. Nothing was posted." if command == "/cancelbroadcast" else
-                                 "Broadcast request expired. Send /broadcast in the group again.")
+    if request["status"] != "open":
+        await message.reply_text("This request is already handled or cancelled. No second announcement will be posted.")
         raise ApplicationHandlerStop
-    replied = getattr(message, "reply_to_message", None)
-    if not replied or replied.message_id != prompt_id:
-        return
-    if not is_approved_group(group_id) or not await command_allowed_for_user(group_id, user.id, "broadcast", context):
-        with database() as connection:
-            connection.execute("DELETE FROM pending_broadcasts WHERE user_id=?", (user.id,))
-        await message.reply_text("You no longer have permission to broadcast in this group. Nothing was posted.")
+    if not is_approved_group(request["group_id"]) or not await is_owner_for_chat(request["group_id"],user.id,context):
+        await message.reply_text("Only the current owner or developer can submit this announcement. Nothing was posted.")
         raise ApplicationHandlerStop
+    if command == "/cancelbroadcast" or request["expires"] <= time.time():
+        with database() as connection:
+            connection.execute("UPDATE shared_broadcast_requests SET status='cancelled' WHERE id=? AND status='open'",(request["id"],))
+        await message.reply_text("Broadcast cancelled or expired. Nothing was posted.")
+        raise ApplicationHandlerStop
+    if not any(getattr(message,name,None) for name in (
+        "text","photo","video","animation","document","audio","voice","video_note","sticker","poll"
+    )) or getattr(message,"media_group_id",None):
+        await message.reply_text("Reply with one text message or supported attachment, not an album.")
+        raise ApplicationHandlerStop
+    group_id, channel_id = request["group_id"], request["channel_id"]
     try:
-        group, channel = await broadcast_destinations(context.bot, group_id)
-        if channel_id and channel.id != channel_id:
-            raise ValueError("The linked channel changed. Start a new /broadcast request. Nothing was posted.")
+        _, channel = await broadcast_destinations(context.bot,group_id)
+        if channel_id and channel_id != channel.id:
+            raise ValueError("The linked channel changed. Ask staff to create a new /broadcast request.")
         channel_id = channel.id
-    except (ValueError, TelegramError) as error:
-        await message.reply_text(str(error) if isinstance(error, ValueError) else
-                                 "Posting access could not be verified. Nothing was posted. Check access and reply again.",
-                                 parse_mode=None)
+    except (ValueError,TelegramError) as error:
+        await message.reply_text(str(error) if isinstance(error,ValueError) else
+                                 "Linked-channel posting access could not be verified. Nothing was posted.",parse_mode=None)
         raise ApplicationHandlerStop
-    supported = any(getattr(message, name, None) for name in (
-        "text", "photo", "video", "animation", "document", "audio", "voice", "video_note", "sticker", "poll"
-    ))
-    if not supported or getattr(message, "media_group_id", None):
-        await message.reply_text("Reply with one text message or a supported attachment, not an album. Nothing was posted.")
-        raise ApplicationHandlerStop
-    # Consume before delivery: duplicate updates never replay the announcement.
+    # One shared atomic claim across BOTH recipients, duplicate updates and restarts.
     with database() as connection:
         claimed = connection.execute(
-            "DELETE FROM pending_broadcasts WHERE user_id=? AND prompt_id=? AND expires>?",
-            (user.id, prompt_id, time.time()),
+            "UPDATE shared_broadcast_requests SET status='sending',submitted_by=?,channel_id=? "
+            "WHERE id=? AND status='open' AND expires>?",
+            (user.id,channel_id,request["id"],time.time()),
         )
-        if claimed.rowcount != 1:
-            raise ApplicationHandlerStop
-    delivered = {}
-    results = []
-    for destination, label in ((group_id, "Group"), (channel_id, "Linked channel")):
+        won = claimed.rowcount == 1
+    if not won:
+        await message.reply_text("Another reply already claimed this request. No second announcement will be posted.")
+        raise ApplicationHandlerStop
+    delivered, results = {}, []
+    for destination, label in ((group_id,"Group"),(channel_id,"Linked channel")):
         try:
-            sent = await context.bot.copy_message(
-                chat_id=destination, from_chat_id=chat.id, message_id=message.message_id,
-            )
-            results.append(label + (": posted." if sent else ": NOT confirmed."))
+            sent = await context.bot.copy_message(chat_id=destination,from_chat_id=chat.id,message_id=message.message_id)
+            results.append(label+(": posted." if sent else ": NOT confirmed."))
             if sent:
                 delivered[destination] = sent.message_id
         except TelegramError:
-            logger.warning("Broadcast delivery failed for group %s to destination %s", group_id, destination)
-            results.append(label + ": FAILED. Check the bot's posting permissions.")
+            logger.warning("Shared broadcast delivery failed to %s",destination)
+            results.append(label+": FAILED. Check posting permissions.")
     if group_id in delivered and channel_id in delivered:
         remember_broadcast_delivery(group_id,channel_id,delivered[channel_id],delivered[group_id])
-    await message.reply_text("BROADCAST RESULT\n\n" + "\n".join(results) +
-                             "\n\nNo automatic retries. Do not resend to a successful destination.", parse_mode=None)
+    with database() as connection:
+        connection.execute("UPDATE shared_broadcast_requests SET status='done' WHERE id=?",(request["id"],))
+        recipients = [row[0] for row in connection.execute(
+            "SELECT DISTINCT user_id FROM shared_broadcast_prompts WHERE request_id=?",(request["id"],))]
+    result_text = "BROADCAST RESULT\n\n"+"\n".join(results)+"\n\nRequest closed. No automatic retries or second announcement."
+    await message.reply_text(result_text,parse_mode=None)
+    for recipient in recipients:
+        if recipient != user.id:
+            await send_private_admin_message(recipient,result_text,context)
     raise ApplicationHandlerStop
 
 def rules_edit_database():
