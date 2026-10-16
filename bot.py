@@ -4498,6 +4498,24 @@ async def filter_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     )
 
 
+async def promote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    chat,user,message=update.effective_chat,update.effective_user,update.effective_message
+    if not chat or chat.type not in GROUP_TYPES or not user or not message:return
+    if not is_approved_group(chat.id) or not await command_allowed_for_user(chat.id,user.id,'promote',context):
+        return
+    import scheduled_promotions as promotions
+    try:terms=promotions.parse(message.text)
+    except ValueError as error:
+        await message.reply_text(str(error),parse_mode=None);return
+    if terms is None:
+        stopped=promotions.stop(DB_PATH,chat.id)
+        await message.reply_text('Promotion stopped for this group.' if stopped else 'No promotion is running in this group.')
+    else:
+        content,minutes=terms
+        promotions.save(DB_PATH,chat.id,user.id,content,minutes)
+        await message.reply_text(f'Promotion scheduled every {minutes} minute(s). First post in {minutes} minute(s). This replaces any previous promotion in this group.\nStop with /promote off.',parse_mode=None)
+
+
 def broadcast_database():
     with database() as connection:
         connection.execute("CREATE TABLE IF NOT EXISTS broadcast_channels (group_id INTEGER PRIMARY KEY,channel_id INTEGER NOT NULL,configured_by INTEGER NOT NULL)")
@@ -6045,6 +6063,7 @@ MEMBER_MENU_COMMANDS = [
 ]
 
 ADMIN_MENU_COMMANDS = MEMBER_MENU_COMMANDS + [
+    BotCommand('promote', 'Repeat content at a minute interval; off to stop'),
     BotCommand('broadcast', 'Announce to this group and its linked channel'),
     BotCommand("blockaz", "Delete messages containing a blocked word or phrase"),
     BotCommand("info", "Look up a member by reply, username or ID"),
@@ -6673,6 +6692,12 @@ async def start_bot_services(application: Application) -> None:
     await configure_private_app(application.bot)
     await scan_existing_other_bots(application.bot)
     application.bot_data['ranking_post_task'] = asyncio.create_task(scheduled_ranking_loop(application.bot))
+    import scheduled_promotions
+    from types import SimpleNamespace
+    promotion_context=SimpleNamespace(bot=application.bot)
+    async def promotion_allowed(chat_id,user_id):
+        return await command_allowed_for_user(chat_id,user_id,'promote',promotion_context)
+    application.bot_data['promotion_task']=asyncio.create_task(scheduled_promotions.run(DB_PATH,application.bot,is_approved_group,promotion_allowed))
     if subscription_launch.available():
         application.bot_data['subscription_reminders'] = asyncio.create_task(subscription_reminder_loop(application.bot))
 
@@ -6698,6 +6723,10 @@ async def configure_private_app(bot):
 
 
 async def stop_bot_services(application: Application) -> None:
+    promotion_task=application.bot_data.pop('promotion_task',None)
+    if promotion_task is not None:
+        promotion_task.cancel()
+        await asyncio.gather(promotion_task,return_exceptions=True)
     ranking_task = application.bot_data.pop('ranking_post_task', None)
     if ranking_task is not None:
         ranking_task.cancel()
@@ -7013,6 +7042,7 @@ def main() -> None:
     app.add_handler(CommandHandler("rules", rules_command))
     app.add_handler(CommandHandler("setrules", setrules_command))
     app.add_handler(CommandHandler('broadcast', broadcast_command))
+    app.add_handler(CommandHandler('promote', promote_command))
     app.add_handler(CommandHandler('broadcastchannel', broadcastchannel_command))
     app.add_handler(CommandHandler(["supporter", "supportgc"], supporter_command))
     app.add_handler(CommandHandler("activity", activity_command))
