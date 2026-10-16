@@ -4500,6 +4500,7 @@ async def filter_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
 def broadcast_database():
     with database() as connection:
+        connection.execute("CREATE TABLE IF NOT EXISTS broadcast_channels (group_id INTEGER PRIMARY KEY,channel_id INTEGER NOT NULL,configured_by INTEGER NOT NULL)")
         connection.execute(
             "CREATE TABLE IF NOT EXISTS shared_broadcast_requests "
             "(id TEXT PRIMARY KEY,group_id INTEGER,channel_id INTEGER,expires REAL,"
@@ -4552,17 +4553,63 @@ async def deduplicate_broadcast_forward(update, context):
     raise ApplicationHandlerStop
 
 async def broadcast_destinations(telegram_bot, group_id):
+    broadcast_database()
     group = await telegram_bot.get_chat(group_id)
-    channel_id = getattr(group, "linked_chat_id", None)
-    if group.type not in GROUP_TYPES or not channel_id:
-        raise ValueError("This group has no linked channel. Link a channel to this group first.")
+    with database() as connection:
+        row=connection.execute("SELECT channel_id FROM broadcast_channels WHERE group_id=?",(group_id,)).fetchone()
+    if group.type not in GROUP_TYPES or not row:
+        raise ValueError("Choose a broadcast channel privately: /broadcastchannel GROUP_ID @channelusername (or channel ID). Telegram Discussion linking is not needed.")
+    channel_id = row[0]
     channel = await telegram_bot.get_chat(channel_id)
-    if channel.type != ChatType.CHANNEL or getattr(channel, "linked_chat_id", None) != group_id:
-        raise ValueError("I could not verify this group's linked channel. Nothing was posted.")
+    if channel.type != ChatType.CHANNEL:
+        raise ValueError("The saved broadcast destination is not a channel. Nothing was posted.")
+    if getattr(channel,"linked_chat_id",None) or getattr(group,"linked_chat_id",None):
+        raise ValueError("Unlink Discussion in Telegram first so these announcements cannot be automatically forwarded between chats. Nothing was posted.")
     membership = await telegram_bot.get_chat_member(channel_id, telegram_bot.id)
     if membership.status != ChatMemberStatus.ADMINISTRATOR or not getattr(membership, "can_post_messages", False):
-        raise ValueError("Make me an administrator in the linked channel with Post messages permission first.")
+        raise ValueError("Make me an administrator in the broadcast channel with Post messages permission first.")
     return group, channel
+
+
+async def broadcastchannel_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    chat,user,message=update.effective_chat,update.effective_user,update.effective_message
+    if not chat or chat.type!=ChatType.PRIVATE or not user or not message:
+        if message:await quietly_delete_message(message)
+        return
+    args=getattr(context,"args",[]) or []
+    if len(args)!=2 or not re.fullmatch(r"-\d+",args[0]) or not re.fullmatch(r"(?:-\d+|@[A-Za-z0-9_]{5,32}|off)",args[1]):
+        await message.reply_text("Private setup: /broadcastchannel GROUP_ID @channelusername\nFor a private channel use its numeric ID. To remove it: /broadcastchannel GROUP_ID off")
+        return
+    group_id=int(args[0])
+    if not is_approved_group(group_id) or not await is_owner_for_chat(group_id,user.id,context):
+        await message.reply_text("Only the current group owner or developer can change its broadcast channel.")
+        return
+    broadcast_database()
+    if args[1]=="off":
+        with database() as connection:
+            connection.execute("DELETE FROM broadcast_channels WHERE group_id=?",(group_id,))
+            connection.execute("UPDATE shared_broadcast_requests SET status='cancelled' WHERE group_id=? AND status='open'",(group_id,))
+        await message.reply_text("Broadcast channel removed. Open requests cancelled. Telegram settings were not changed.")
+        return
+    try:
+        group=await context.bot.get_chat(group_id)
+        channel=await context.bot.get_chat(int(args[1]) if args[1].startswith('-') else args[1])
+        if group.type not in GROUP_TYPES or channel.type!=ChatType.CHANNEL:
+            raise ValueError("Choose a group and a channel, not two groups.")
+        if getattr(group,"linked_chat_id",None) or getattr(channel,"linked_chat_id",None):
+            raise ValueError("Remove the Discussion link in Telegram first. No settings were changed.")
+        if not is_developer(user.id):
+            actor=await context.bot.get_chat_member(channel.id,user.id)
+            if actor.status not in ADMIN_STATUSES:raise ValueError("You must also be an administrator or owner of that channel.")
+        membership=await context.bot.get_chat_member(channel.id,context.bot.id)
+        if membership.status!=ChatMemberStatus.ADMINISTRATOR or not getattr(membership,"can_post_messages",False):
+            raise ValueError("Add the bot as a channel administrator with Post messages permission first.")
+        with database() as connection:
+            connection.execute("INSERT OR REPLACE INTO broadcast_channels VALUES(?,?,?)",(group_id,channel.id,user.id))
+            connection.execute("UPDATE shared_broadcast_requests SET status='cancelled' WHERE group_id=? AND status='open'",(group_id,))
+        await message.reply_text("Broadcast channel saved privately. No Discussion link was created. Send /broadcast in your group to begin. Open older requests were cancelled.")
+    except (ValueError,TelegramError) as error:
+        await message.reply_text(str(error) if isinstance(error,ValueError) else "Cannot verify channel access. Check the channel ID and bot administrator permissions. Nothing was changed.",parse_mode=None)
 
 
 async def send_shared_broadcast_prompt(request_id, group, user_id, context):
@@ -4571,12 +4618,12 @@ async def send_shared_broadcast_prompt(request_id, group, user_id, context):
         prompt = await context.bot.send_message(
             user_id,
             f"BROADCAST ANNOUNCEMENT\n\nGroup: {group.title or group.id}\n\n"
-            "Reply to THIS request with one announcement for the group and its linked channel. "
+            "Reply to THIS request with one announcement. The bot posts separate copies in the group and its privately configured channel, without forwarding headers. "
             "Both the owner and developer are invited; the FIRST valid reply is used. "
             "The other request then closes. Text formatting and supported attachments are kept.\n\n"
             "Expires in 15 minutes. Reply /cancelbroadcast to cancel this request.",
             parse_mode=None,
-            reply_markup=ForceReply(selective=True,input_field_placeholder="Announcement for group and linked channel"),
+            reply_markup=ForceReply(selective=True,input_field_placeholder="Announcement to send separately"),
         )
     except TelegramError:
         logger.warning("Private broadcast request could not reach recipient %s for group %s",user_id,group.id)
@@ -4616,7 +4663,7 @@ async def broadcast_command(update: Update, context: ContextTypes.DEFAULT_TYPE) 
             connection.execute("UPDATE shared_broadcast_requests SET channel_id=? WHERE id=? AND status='open'",
                                (channel.id,request_id))
     except (ValueError,TelegramError) as error:
-        notice = str(error) if isinstance(error,ValueError) else "Linked-channel access could not be verified."
+        notice = str(error) if isinstance(error,ValueError) else "Broadcast channel access could not be verified."
         for recipient in recipients:
             await send_private_admin_message(recipient,"Broadcast setup: "+notice+
                                              "\nFix setup, then reply to the private request. Nothing has been posted.",context)
@@ -4690,11 +4737,11 @@ async def private_broadcast_reply(update: Update, context: ContextTypes.DEFAULT_
     try:
         _, channel = await broadcast_destinations(context.bot,group_id)
         if channel_id and channel_id != channel.id:
-            raise ValueError("The linked channel changed. Ask staff to create a new /broadcast request.")
+            raise ValueError("The broadcast channel changed. Ask staff to create a new /broadcast request.")
         channel_id = channel.id
     except (ValueError,TelegramError) as error:
         await message.reply_text(str(error) if isinstance(error,ValueError) else
-                                 "Linked-channel posting access could not be verified. Nothing was posted.",parse_mode=None)
+                                 "Broadcast channel posting access could not be verified. Nothing was posted.",parse_mode=None)
         raise ApplicationHandlerStop
     # One shared atomic claim across BOTH recipients, duplicate updates and restarts.
     with database() as connection:
@@ -4708,7 +4755,7 @@ async def private_broadcast_reply(update: Update, context: ContextTypes.DEFAULT_
         await message.reply_text("Another reply already claimed this request. No second announcement will be posted.")
         raise ApplicationHandlerStop
     delivered, results = {}, []
-    for destination, label in ((group_id,"Group"),(channel_id,"Linked channel")):
+    for destination, label in ((group_id,"Group"),(channel_id,"Channel")):
         try:
             sent = await context.bot.copy_message(chat_id=destination,from_chat_id=chat.id,message_id=message.message_id)
             results.append(label+(": posted." if sent else ": NOT confirmed."))
@@ -6966,6 +7013,7 @@ def main() -> None:
     app.add_handler(CommandHandler("rules", rules_command))
     app.add_handler(CommandHandler("setrules", setrules_command))
     app.add_handler(CommandHandler('broadcast', broadcast_command))
+    app.add_handler(CommandHandler('broadcastchannel', broadcastchannel_command))
     app.add_handler(CommandHandler(["supporter", "supportgc"], supporter_command))
     app.add_handler(CommandHandler("activity", activity_command))
     app.add_handler(CommandHandler("claim", daily))
