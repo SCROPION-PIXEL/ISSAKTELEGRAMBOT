@@ -598,7 +598,7 @@ def chat_race_update_card(group_name, today_entries, month_entries, avatars=None
     draw.text((72,52), "CHAT RACE", fill=TEXT, font=_font(46,bold=True))
     draw.text((72,114), _trim(draw,group_name or "Group activity",_font(22),930), fill=MUTED,font=_font(22))
     draw.text((72,171), "Today's chat race so far!", fill=ACCENT,font=_font(30,bold=True))
-    prizes, ordinals = (50,20,30), ("1st","2nd","3rd")
+    prizes, ordinals = {1:50,2:30,3:20}, ("1st","2nd","3rd")
     for entries, base_y, monthly in ((today_entries,226,False),(month_entries,622,True)):
         for index in range(3):
             y = base_y + index*88
@@ -615,7 +615,7 @@ def chat_race_update_card(group_name, today_entries, month_entries, avatars=None
             draw.text((153,y+34),_trim(draw,label,_font(25,bold=True),480 if monthly else 560),fill=TEXT,font=_font(25,bold=True))
             draw.text((650 if monthly else 750,y+37),messages,fill=MUTED,font=_font(21))
             if monthly:
-                draw.text((WIDTH-160,y+21),chr(36)+str(prizes[index]),fill=SECONDARY,font=_font(30,bold=True))
+                draw.text((WIDTH-160,y+21),chr(36)+str(prizes[index+1]),fill=SECONDARY,font=_font(30,bold=True))
     draw.line((72,514,WIDTH-72,514),fill=LINE,width=2)
     draw.text((72,546),"Monthly race",fill=TEXT,font=_font(32,bold=True))
     draw.text((645,554),"$100 PRIZE POOL",fill=SECONDARY,font=_font(24,bold=True))

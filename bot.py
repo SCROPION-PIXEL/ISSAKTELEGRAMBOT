@@ -6582,7 +6582,7 @@ async def publish_scheduled_ranking(telegram_bot, chat_id, kind):
         )
     sent = await telegram_bot.send_photo(
         chat_id, photo=panel,
-        caption="📊 Chatters · Two-hour update" if kind == "chatters" else "🏆 Leaderboard · Two-hour update",
+        caption="Chatters · Two-hour update" if kind == "chatters" else "🏆 Leaderboard · Two-hour update",
     )
     if not sent:
         raise RuntimeError("Ranking delivery was not confirmed")
@@ -6593,7 +6593,7 @@ async def scheduled_ranking_tick(telegram_bot):
     for chat_id in sorted(groups):
         if not is_approved_group(chat_id) or not subscriptions.feature(chat_id, "economy"):
             continue
-        for kind in ("chatters", "leaderboard"):
+        for kind in ("chatters",):
             if not claim_ranking_post(chat_id, kind, time.time()):
                 continue
             try:
